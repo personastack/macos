@@ -9,11 +9,14 @@ import (
 
 const controllerDeployment = "personastack-cluster-agent"
 
-// Native status can expose the exact immutable public controller reference,
-// never arbitrary guest strings, environment values, or kubelet messages.
+// Private status accepts only the immutable release and LAN controller
+// reference formats. Swift still compares the exact API-selected image.
 const maxControllerImageLength = len("ghcr.io/personastack/cluster-agent:") + 128 + len("@sha256:") + 64
 
-var publicControllerImage = regexp.MustCompile(`^ghcr\.io/personastack/cluster-agent:v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?@sha256:[a-f0-9]{64}$`)
+var controllerImagePattern = regexp.MustCompile(`^(` +
+	`ghcr\.io/personastack/cluster-agent:v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)?` +
+	`|registry\.ericgreer\.info/personastack/cluster-agent:[a-f0-9]{12}` +
+	`)@sha256:[a-f0-9]{64}$`)
 
 type controllerContainers []struct {
 	Name  string `json:"name"`
@@ -143,7 +146,7 @@ func (runtime *Runtime) controllerStatus(ctx context.Context) (string, bool, Rea
 		return "", false, ReasonStatusUnavailable
 	}
 	image := deployment.Spec.Template.Spec.Containers.image()
-	if len(image) > maxControllerImageLength || !publicControllerImage.MatchString(image) {
+	if len(image) > maxControllerImageLength || !controllerImagePattern.MatchString(image) {
 		return "", false, ReasonNone
 	}
 	if deployment.Metadata.Generation <= 0 || deployment.Status.ObservedGeneration != deployment.Metadata.Generation || deployment.Metadata.Annotations.Revision == "" {

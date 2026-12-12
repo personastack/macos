@@ -188,6 +188,44 @@ func TestReadyControllerMustMatchFreshDeploymentAndPod(t *testing.T) {
 	}
 }
 
+func TestControllerReadinessForLANImage(t *testing.T) {
+	t.Parallel()
+	manager, runner := controllerAfterApply(t)
+	const repo = "registry.ericgreer.info/personastack/cluster-agent:"
+	const tag = "623bf10967f0"
+	digest := "@sha256:" + strings.Repeat("b", 64)
+	image := repo + tag + digest
+	for _, test := range []struct {
+		name, image string
+		accepted    bool
+	}{
+		{"LAN candidate", image, true},
+		{"unknown host", strings.Replace(image, "registry.ericgreer.info", "registry.invalid", 1), false},
+		{"host suffix", strings.Replace(image, ".info/", ".info.invalid/", 1), false},
+		{"missing digest", repo + tag, false},
+		{"short digest", image[:len(image)-1], false},
+		{"uppercase digest", repo + tag + "@sha256:" + strings.Repeat("B", 64), false},
+		{"short tag", repo + tag[:11] + digest, false},
+		{"uppercase tag", repo + strings.ToUpper(tag) + digest, false},
+		{"release tag on LAN", repo + "v1.2.3" + digest, false},
+		{"LAN tag on GHCR", "ghcr.io/personastack/cluster-agent:" + tag + digest, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner.t = t
+			runner.deployment = strings.ReplaceAll(testControllerDeployment, testControllerImage, test.image)
+			runner.workloads = strings.ReplaceAll(readyControllerWorkloads(), testControllerImage, test.image)
+			status, err := manager.RuntimeStatus(context.Background())
+			wantImage := ""
+			if test.accepted {
+				wantImage = test.image
+			}
+			if err != nil || status.ControllerImage != wantImage || status.ControllerReady != test.accepted || status.Reason != ReasonNone {
+				t.Fatal("controller status did not enforce the LAN repository, source revision and digest")
+			}
+		})
+	}
+}
+
 func TestControllerImageStatusDoesNotLeakOrReplayGuestData(t *testing.T) {
 	t.Parallel()
 	manager, runner := controllerAfterApply(t)
