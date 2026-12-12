@@ -56,19 +56,20 @@ const (
 	StateFailed     State = "failed"
 	StateCancelled  State = "cancelled"
 
-	ReasonStopFailed           Reason = "stop_failed"
-	ReasonStateChanged         Reason = "state_changed"
-	ReasonStatusUnavailable    Reason = "status_unavailable"
-	ReasonLocalDataRemoved     Reason = "local_data_removed"
-	ReasonNone                 Reason = ""
-	ReasonSetupFailed          Reason = "setup_failed"
-	ReasonArtifactUnavailable  Reason = "artifact_unavailable"
-	ReasonIntegrityFailed      Reason = "integrity_failed"
-	ReasonComponentUnverified  Reason = "component_unverified"
-	ReasonLocalDataUnavailable Reason = "local_data_unavailable"
-	ReasonPermissionRequired   Reason = "permission_required"
-	ReasonResourceUnavailable  Reason = "resource_unavailable"
-	ReasonUnsupportedHost      Reason = "unsupported_host"
+	ReasonStopFailed                Reason = "stop_failed"
+	ReasonStateChanged              Reason = "state_changed"
+	ReasonStatusUnavailable         Reason = "status_unavailable"
+	ReasonControllerImagePullFailed Reason = "controller_image_pull_failed"
+	ReasonLocalDataRemoved          Reason = "local_data_removed"
+	ReasonNone                      Reason = ""
+	ReasonSetupFailed               Reason = "setup_failed"
+	ReasonArtifactUnavailable       Reason = "artifact_unavailable"
+	ReasonIntegrityFailed           Reason = "integrity_failed"
+	ReasonComponentUnverified       Reason = "component_unverified"
+	ReasonLocalDataUnavailable      Reason = "local_data_unavailable"
+	ReasonPermissionRequired        Reason = "permission_required"
+	ReasonResourceUnavailable       Reason = "resource_unavailable"
+	ReasonUnsupportedHost           Reason = "unsupported_host"
 
 	ActionNone         Action = "none"
 	ActionRetry        Action = "retry"
@@ -667,6 +668,7 @@ var setupGuidanceTable = [...]setupGuidance{
 	{ReasonStopFailed, "The local cluster could not stop. Try again.", ActionRetry},
 	{ReasonStateChanged, "Local cluster state changed. Check again.", ActionRetry},
 	{ReasonStatusUnavailable, "Local runtime status is unavailable. Check again.", ActionRetry},
+	{ReasonControllerImagePullFailed, "The local controller image could not be downloaded. Check your network connection and check again.", ActionRetry},
 	{ReasonLocalDataRemoved, "Local cluster files were removed.", ActionNone},
 	{ReasonArtifactUnavailable, "A required setup download is unavailable. Try again.", ActionRetry},
 	{ReasonIntegrityFailed, "A setup download could not be verified. Try again.", ActionRetry},

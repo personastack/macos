@@ -263,12 +263,20 @@ func (runtime *Runtime) probe(ctx context.Context, scope Scope) (RuntimeStatus, 
 		return status, err
 	}
 	status.Running = state == "Running"
-	if status.Running {
-		_, healthErr := runtime.guest(ctx, "probe_kubernetes", kubeArguments("get", "--raw=/readyz"), nil, false)
-		status.KubernetesAvailable = healthErr == nil
-		if healthErr != nil {
-			return status, runtimeFailure(ctx, ReasonStatusUnavailable, healthErr)
-		}
+	if !status.Running {
+		return status, nil
+	}
+	return runtime.probeKubernetes(ctx, owner, status)
+}
+
+func (runtime *Runtime) probeKubernetes(ctx context.Context, owner runtimeOwner, status RuntimeStatus) (RuntimeStatus, error) {
+	_, err := runtime.guest(ctx, "probe_kubernetes", kubeArguments("get", "--raw=/readyz"), nil, false)
+	if err != nil {
+		return status, runtimeFailure(ctx, ReasonStatusUnavailable, err)
+	}
+	status.KubernetesAvailable = true
+	if owner.Enabled && owner.Bootstrapped && owner.Binding != (TargetBinding{}) {
+		status.Reason = runtime.controllerPullReason(ctx)
 	}
 	return status, nil
 }
