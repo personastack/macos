@@ -136,6 +136,8 @@ type MachineStatus struct {
 	Installed           bool   `json:"installed"`
 	Running             bool   `json:"running"`
 	KubernetesAvailable bool   `json:"kubernetes_available"`
+	ControllerImage     string `json:"controller_image,omitempty"`
+	ControllerReady     bool   `json:"controller_ready"`
 	Enabled             bool   `json:"enabled"`
 	InstallerActive     bool   `json:"installer_active"`
 	Reason              Reason `json:"safe_reason,omitempty"`
@@ -432,7 +434,12 @@ func (m *Manager) RuntimeStatus(ctx context.Context) (MachineStatus, error) {
 		guidance := guidanceForReason(observed.Reason)
 		m.cached.Reason, m.cached.Message, m.cached.Action = guidance.reason, guidance.message, guidance.action
 	}
-	return m.machineStatusLocked(false), nil
+	// Controller readiness must come from this successful probe. Never reuse
+	// it on concurrent mutations or failed observations via the machine cache.
+	status := m.machineStatusLocked(false)
+	status.ControllerImage = observed.ControllerImage
+	status.ControllerReady = observed.ControllerReady && status.Reason == ReasonNone
+	return status, nil
 }
 
 func (m *Manager) machineStatusLocked(busy bool) MachineStatus {

@@ -29,6 +29,8 @@ type RuntimeStatus struct {
 	Installed           bool   `json:"installed"`
 	Running             bool   `json:"running"`
 	KubernetesAvailable bool   `json:"kubernetes_available"`
+	ControllerImage     string `json:"controller_image,omitempty"`
+	ControllerReady     bool   `json:"controller_ready"`
 	Enabled             bool   `json:"enabled"`
 	Reason              Reason `json:"safe_reason,omitempty"`
 	Action              Action `json:"action"`
@@ -276,7 +278,7 @@ func (runtime *Runtime) probeKubernetes(ctx context.Context, owner runtimeOwner,
 	}
 	status.KubernetesAvailable = true
 	if owner.Enabled && owner.Bootstrapped && owner.Binding != (TargetBinding{}) {
-		status.Reason = runtime.controllerPullReason(ctx)
+		status.ControllerImage, status.ControllerReady, status.Reason = runtime.controllerStatus(ctx)
 	}
 	return status, nil
 }
