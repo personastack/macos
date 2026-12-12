@@ -28,6 +28,8 @@ public enum DesktopLoginItemRegistration {
         var pending: Task<SMAppService.Status, any Error>?
 
         public var hasPendingRegistration: Bool { pending != nil }
+        public var launchAtLoginEnabled: Bool { status() == .enabled || legacyStatus() == .enabled }
+        public var awaitingApproval: Bool { status() == .requiresApproval || legacyStatus() == .requiresApproval }
         private var temporaryAdmissionClosed = false
         private var terminalAdmissionClosed = false
         public var isAcceptingRegistrations: Bool { !temporaryAdmissionClosed && !terminalAdmissionClosed }
@@ -171,16 +173,10 @@ public enum DesktopLoginItemRegistration {
         } catch { /* The shared operation records the registration failure. */ }
     }
 
-    /// Explicit Setup can register a disabled entry. Startup calls this only
-    /// for Enabled. Both paths join one awaited service replacement.
-    public static func registerCurrentExecutable(
-        preferences: UserDefaults = .standard, bundleURL: URL = Bundle.main.bundleURL,
-        volumeIsReadOnly: Bool? = nil,
-        applicationDirectories: [URL] = DesktopLoginItemRegistration.applicationDirectories,
-        signatureValid: @MainActor (URL) -> Bool = { hasValidBundleSignature(bundleURL: $0) },
-        identity: @MainActor (URL) -> String? = { executableIdentity(bundleURL: $0) },
-        service: Service = .current
-    ) async throws -> SMAppService.Status {
+    private static func requireEligibleInstallation(
+        _ service: Service, bundleURL: URL, volumeIsReadOnly: Bool?, applicationDirectories: [URL],
+        signatureValid: @MainActor (URL) -> Bool
+    ) throws {
         try Task.checkCancellation()
         guard service.isAcceptingRegistrations else { throw CancellationError() }
         switch installationStatus(bundleURL: bundleURL, volumeIsReadOnly: volumeIsReadOnly,
@@ -192,6 +188,58 @@ public enum DesktopLoginItemRegistration {
         case .signatureRequired:
             throw CocoaError(.fileReadNoPermission, userInfo: [NSLocalizedDescriptionKey: invalidSignatureMessage])
         }
+    }
+
+    /// Retire only PersonaStack's own login entries. Unlike an uninstall, a
+    /// user's Off selection consumes first-launch setup and legacy migration.
+    public static func disableLaunchAtLogin(
+        preferences: UserDefaults = .standard, bundleURL: URL = Bundle.main.bundleURL,
+        volumeIsReadOnly: Bool? = nil,
+        applicationDirectories: [URL] = DesktopLoginItemRegistration.applicationDirectories,
+        signatureValid: @MainActor (URL) -> Bool = { hasValidBundleSignature(bundleURL: $0) },
+        service: Service = .current
+    ) async throws {
+        try requireEligibleInstallation(service, bundleURL: bundleURL, volumeIsReadOnly: volumeIsReadOnly,
+            applicationDirectories: applicationDirectories, signatureValid: signatureValid)
+        guard service.pending == nil else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey:
+                "Launch at Login is being updated. Please try again."])
+        }
+        let pending = Task { @MainActor in
+            defer { service.pending = nil }
+            let observed: SMAppService.Status
+            do {
+                try await removeLoginEntries(status: service.status, unregister: service.unregister,
+                    legacyStatus: service.legacyStatus, unregisterLegacy: service.unregisterLegacy)
+                observed = service.status()
+                let absent: [SMAppService.Status] = [.notRegistered, .notFound]
+                guard absent.contains(observed), absent.contains(service.legacyStatus()) else { throw CocoaError(.fileWriteUnknown) }
+            } catch {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey:
+                    "Could not confirm Launch at Login is off. Retry or check System Settings → General → Login Items & Extensions."])
+            }
+            preferences.set(true, forKey: firstLaunchHandledKey)
+            preferences.set(true, forKey: crashRecoveryMigrationHandledKey)
+            preferences.removeObject(forKey: registeredExecutableKey)
+            preferences.set("", forKey: errorKey)
+            return observed
+        }
+        service.pending = pending
+        _ = try await joinRegistration(pending)
+    }
+
+    /// Explicit Setup can register a disabled entry. Startup calls this only
+    /// for Enabled. Both paths join one awaited service replacement.
+    public static func registerCurrentExecutable(
+        preferences: UserDefaults = .standard, bundleURL: URL = Bundle.main.bundleURL,
+        volumeIsReadOnly: Bool? = nil,
+        applicationDirectories: [URL] = DesktopLoginItemRegistration.applicationDirectories,
+        signatureValid: @MainActor (URL) -> Bool = { hasValidBundleSignature(bundleURL: $0) },
+        identity: @MainActor (URL) -> String? = { executableIdentity(bundleURL: $0) },
+        service: Service = .current
+    ) async throws -> SMAppService.Status {
+        try requireEligibleInstallation(service, bundleURL: bundleURL, volumeIsReadOnly: volumeIsReadOnly,
+            applicationDirectories: applicationDirectories, signatureValid: signatureValid)
         if let pending = service.pending { return try await joinRegistration(pending) }
         guard let current = identity(bundleURL) else {
             preferences.removeObject(forKey: registeredExecutableKey)
@@ -287,6 +335,22 @@ public enum DesktopLoginItemRegistration {
         unregisterLegacy: () async throws -> Void,
         register: () throws -> Void
     ) async throws -> SMAppService.Status {
+        try await removeLoginEntries(status: status, unregister: unregister,
+            legacyStatus: legacyStatus, unregisterLegacy: unregisterLegacy)
+        try Task.checkCancellation()
+        // Explicit repair must actually register this bundle. A stale Enabled
+        // readback cannot turn a rejected registration into success.
+        do { try register() }
+        catch { throw SetupFailure(phase: .registerCurrent, underlying: error) }
+        return status()
+    }
+
+    private static func removeLoginEntries(
+        status: () -> SMAppService.Status,
+        unregister: () async throws -> Void,
+        legacyStatus: () -> SMAppService.Status,
+        unregisterLegacy: () async throws -> Void
+    ) async throws {
         try Task.checkCancellation()
         var failure: SetupFailure?
         do { try await unregisterForSetup(status: status, unregister: unregister) }
@@ -302,11 +366,6 @@ public enum DesktopLoginItemRegistration {
         }
         try Task.checkCancellation()
         if let failure { throw failure }
-        // Explicit repair must actually register this bundle. A stale Enabled
-        // readback cannot turn a rejected registration into success.
-        do { try register() }
-        catch { throw SetupFailure(phase: .registerCurrent, underlying: error) }
-        return status()
     }
 
     private static func unregisterForSetup(

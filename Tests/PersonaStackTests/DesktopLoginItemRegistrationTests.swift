@@ -8,6 +8,35 @@ struct DesktopLoginItemRegistrationTests {
     private struct MigrationFailure: Error {}
     private let installedBundle = URL(fileURLWithPath: "/Applications/PersonaStack.app")
 
+    @Test func quitJoinsMenuDisableEvenIfMenuWaiterWasCanceled() async throws {
+        let suite = "login-disable-drain-\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        var status = SMAppService.Status.enabled
+        var pending: CheckedContinuation<Void, Never>?
+        let service = DesktopLoginItemRegistration.Service(status: { status }, unregister: {
+            await withCheckedContinuation { pending = $0 }
+            status = .notRegistered
+        }, legacyStatus: { .notFound }, unregisterLegacy: {}, register: { Issue.record("No register during drain") })
+        let disable = Task { try await DesktopLoginItemRegistration.disableLaunchAtLogin(
+            preferences: preferences, bundleURL: installedBundle, volumeIsReadOnly: false,
+            signatureValid: { _ in true }, service: service) }
+        while pending == nil { await Task.yield() }
+        disable.cancel()
+        var drained = false
+        let quit = Task {
+            await service.stopAdmissionAndDrain()
+            drained = true
+        }
+        while service.isAcceptingRegistrations { await Task.yield() }
+        #expect(service.hasPendingRegistration && !drained)
+        pending?.resume()
+        await quit.value
+        await #expect(throws: CancellationError.self) { try await disable.value }
+        #expect(drained && !service.hasPendingRegistration && !service.launchAtLoginEnabled)
+        #expect(preferences.bool(forKey: DesktopLoginItemRegistration.firstLaunchHandledKey))
+    }
+
     @Test(arguments: [
         ("/tmp/PersonaStack.app", false),
         ("/Users/fixture/Downloads/PersonaStack.app", false),

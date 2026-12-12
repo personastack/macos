@@ -82,13 +82,16 @@ final class DesktopEnvironmentSettings: ObservableObject {
     private let store: DesktopEnvironmentConfigurationStore
     private let launchURL: URL
     private let lifecycle: any DesktopEnvironmentSettingsLifecycle
+    private let managedHarnessBusy: @MainActor () -> Bool
     private var requiresApply = false
     private var switchNeedsRetry = false
     var hasTrustedConfiguration: Bool { !requiresApply }
 
     init(store: DesktopEnvironmentConfigurationStore = .shared, launchURL: URL = LaunchConfiguration.url(),
-         lifecycle: any DesktopEnvironmentSettingsLifecycle = LiveDesktopEnvironmentSettingsLifecycle()) {
+         lifecycle: any DesktopEnvironmentSettingsLifecycle = LiveDesktopEnvironmentSettingsLifecycle(),
+         managedHarnessBusy: @escaping @MainActor () -> Bool = { ManagedMCPHarnessController.shared.busy }) {
         self.store = store
+        self.managedHarnessBusy = managedHarnessBusy
         self.launchURL = launchURL
         self.lifecycle = lifecycle
         configuration = .production
@@ -137,6 +140,10 @@ final class DesktopEnvironmentSettings: ObservableObject {
                 errorMessage = error.localizedDescription
             }
             return errorMessage == nil
+        }
+        guard !managedHarnessBusy() else {
+            errorMessage = "Wait for the current Harnesses action to finish, then save again."
+            return false
         }
         isApplying = true
         defer { isApplying = false }

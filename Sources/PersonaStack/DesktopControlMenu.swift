@@ -22,6 +22,7 @@ struct DesktopControlMenu: View {
     @AppStorage("desktopControlLoginItemError") private var loginItemError = ""
     @AppStorage("desktopControlRepairError") private var repairError = ""
     @StateObject private var status = DesktopControlMenuStatus()
+    @State private var changingLoginItem = false
     @ObservedObject private var presentation = DesktopControlPresentationStore.shared
 
     private var relayEnabled: Bool {
@@ -65,6 +66,7 @@ struct DesktopControlMenu: View {
                     Button("Remove Persona…") { openDesktopFlow(path: "/user/desktop/harnesses", query: ["harness": harness.rawValue, "mode": "remove"]) }
                 }
             }
+            ManagedMCPHarnessMenu()
         }
         Menu("Skills") {
             Button("Upload to Workspace…") { openDesktopFlow(path: "/user/desktop/skills", query: ["direction": "upload"]) }
@@ -101,10 +103,17 @@ struct DesktopControlMenu: View {
         Menu("Settings") {
             DesktopConcernNotificationsMenuItem()
             DesktopServerSettingsMenuItem()
-            Button("Launch at Login") {
-                Task { await registerLoginItem() }
+            let service = DesktopLoginItemRegistration.Service.current
+            Group {
+                Toggle("Launch at Login", isOn: Binding(
+                    get: { service.launchAtLoginEnabled },
+                    set: { enabled in setLaunchAtLogin(enabled) }
+                ))
+                if !service.launchAtLoginEnabled && service.awaitingApproval {
+                    Button("Cancel Launch at Login Request") { setLaunchAtLogin(false) }
+                }
             }
-            .disabled(DesktopLoginItemRegistration.loginStatus() == .enabled)
+            .disabled(changingLoginItem || service.hasPendingRegistration || !service.isAcceptingRegistrations)
             Divider()
             DesktopAutomaticUpdatesMenuItem()
         }
@@ -253,17 +262,27 @@ struct DesktopControlMenu: View {
     }
 
     @MainActor
-    private func registerLoginItem() async {
-        loginItemError = ""
-        loginItemError = await Self.requestLaunchAtLogin()
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        guard !changingLoginItem else { return }
+        changingLoginItem = true
+        Task {
+            loginItemError = await Self.requestLaunchAtLogin(enabled)
+            changingLoginItem = false
+        }
     }
 
     @MainActor
     static func requestLaunchAtLogin(
+        _ enabled: Bool = true,
         register: @MainActor () async throws -> SMAppService.Status = { try await DesktopLoginItemRegistration.registerCurrentExecutable() },
+        disable: @MainActor () async throws -> Void = { try await DesktopLoginItemRegistration.disableLaunchAtLogin() },
         openSettings: @MainActor () -> Void = { SMAppService.openSystemSettingsLoginItems() }
     ) async -> String {
         do {
+            if !enabled {
+                try await disable()
+                return ""
+            }
             let status = try await register()
             guard status != .enabled else { return "" }
             openSettings()

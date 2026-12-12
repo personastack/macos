@@ -73,6 +73,27 @@ struct DesktopEnvironmentSettingsTests {
     }
 
     @Test @MainActor
+    func managedHarnessWorkPreservesTheCurrentServerUntilRetry() async throws {
+        let suite = "DesktopEnvironmentSettingsTests.\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = DesktopEnvironmentConfigurationStore(preferences: preferences)
+        let lifecycle = SettingsLifecycleFixture()
+        var busy = true
+        let settings = DesktopEnvironmentSettings(store: store, lifecycle: lifecycle, managedHarnessBusy: { busy })
+        let next = try DesktopEnvironmentConfiguration(
+            appURL: "https://app.example", gatewayURL: "https://gateway.example", mcpURL: "https://mcp.example")
+        #expect(await settings.apply(next) == false)
+        #expect(settings.errorMessage?.contains("Harnesses") == true)
+        #expect(lifecycle.events.isEmpty)
+        #expect(try store.load() == nil)
+        busy = false
+        #expect(await settings.apply(next))
+        #expect(try store.load() == next)
+        #expect(settings.errorMessage == nil)
+    }
+
+    @Test @MainActor
     func cleanupFailureDoesNotPersistOrReplaceSelectedEnvironment() async throws {
         let suite = "DesktopEnvironmentSettingsTests.\(UUID().uuidString)"
         let preferences = try #require(UserDefaults(suiteName: suite))
