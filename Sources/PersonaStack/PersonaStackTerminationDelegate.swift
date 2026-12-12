@@ -32,6 +32,7 @@ final class PersonaStackTerminationDelegate: NSObject, NSApplicationDelegate {
     private let timeout: Duration
     private let recordQuitIntent: @MainActor () -> Void
     private let moveToMenuBar: @MainActor (NSApplication) -> Void
+    private let settingsNavigation: DesktopSettingsNavigation
     private let hasMiniaturizedMainWindow: @MainActor () -> Bool
     private let navigateMainWindow: @MainActor (URL) -> Void
     private enum Phase { case idle, cleaning, admitted }
@@ -52,6 +53,7 @@ final class PersonaStackTerminationDelegate: NSObject, NSApplicationDelegate {
         showCleanupFailure = {}
         cancelPermissionRestart = { DesktopApplicationRestart.shared.cancelPendingRestart() }
         timeout = .seconds(10)
+        settingsNavigation = .shared
         moveToMenuBar = Self.hideWindows
         hasMiniaturizedMainWindow = {
             MainWebViewHost.shared.mainWindow?.isMiniaturized == true
@@ -138,6 +140,7 @@ final class PersonaStackTerminationDelegate: NSObject, NSApplicationDelegate {
          recordQuitIntent: @escaping @MainActor () -> Void = {},
          moveToMenuBar: @escaping @MainActor (NSApplication) -> Void = PersonaStackTerminationDelegate.hideWindows,
          navigateMainWindow: @escaping @MainActor (URL) -> Void = { MainWebViewHost.shared.navigate(to: $0) },
+         settingsNavigation: DesktopSettingsNavigation = .shared,
          hasMiniaturizedMainWindow: @escaping @MainActor () -> Bool = {
              MainWebViewHost.shared.mainWindow?.isMiniaturized == true
          },
@@ -151,13 +154,14 @@ final class PersonaStackTerminationDelegate: NSObject, NSApplicationDelegate {
         self.cancelPermissionRestart = cancelPermissionRestart
         self.recordQuitIntent = recordQuitIntent
         self.moveToMenuBar = moveToMenuBar
+        self.settingsNavigation = settingsNavigation
         self.hasMiniaturizedMainWindow = hasMiniaturizedMainWindow
         self.navigateMainWindow = navigateMainWindow
         super.init()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard hasMiniaturizedMainWindow(), let reopenMainWindow else { return }
+        guard !settingsNavigation.consumeActivation(), hasMiniaturizedMainWindow(), let reopenMainWindow else { return }
         reopenMainWindow()
     }
 

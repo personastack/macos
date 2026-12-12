@@ -35,6 +35,32 @@ struct MainWindowLifecycleTests {
         #expect(navigation.selection == .servers)
     }
 
+    @Test(arguments: [false, true])
+    func settingsActivationLeavesMainMinimizedUntilOrdinaryReopen(duringUnhide: Bool) {
+        let app = NSApplication.shared
+        let navigation = DesktopSettingsNavigation()
+        var reopens = 0
+        let delegate = PersonaStackTerminationDelegate(shutdown: { true }, terminate: { _ in }, timeout: .seconds(1),
+            settingsNavigation: navigation, hasMiniaturizedMainWindow: { true },
+            registrationService: isolatedLoginRegistrationService())
+        delegate.installMainWindowReopener { reopens += 1 }
+        let activation = Notification(name: NSApplication.didBecomeActiveNotification, object: app)
+        var opened = false
+        navigation.reveal(.servers, appIsActive: false, prepare: {
+            if duringUnhide { delegate.applicationDidBecomeActive(activation) }
+        }) { opened = true }
+        if !duringUnhide { delegate.applicationDidBecomeActive(activation) }
+        #expect(opened && navigation.selection == .servers)
+        #expect(reopens == 0)
+        delegate.applicationDidBecomeActive(activation)
+        #expect(reopens == 1)
+        navigation.reveal(.general, appIsActive: true) {}
+        delegate.applicationDidBecomeActive(activation)
+        #expect(reopens == 2)
+        #expect(!delegate.applicationShouldHandleReopen(app, hasVisibleWindows: true))
+        #expect(reopens == 3)
+    }
+
     @Test func settingsRoutesUseSelectedOriginAndClearOldQueryAndFragment() {
         let fixture = WindowFixture()
         defer { fixture.dispose() }

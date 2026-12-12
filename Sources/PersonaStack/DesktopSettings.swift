@@ -36,16 +36,28 @@ final class DesktopSettingsNavigation: ObservableObject {
     static let windowID = "desktop-settings"
     @Published var selection: DesktopSettingsSection = .general
     weak var window: NSWindow?
+    private var awaitingActivation = false
 
     func show(_ section: DesktopSettingsSection? = nil, openWindow: OpenWindowAction) {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.unhide(nil)
-        reveal(section) { openWindow(id: Self.windowID) }
+        reveal(section, appIsActive: NSApp.isActive, prepare: {
+            NSApp.setActivationPolicy(.regular)
+            NSApp.unhide(nil)
+        }) { openWindow(id: Self.windowID) }
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func reveal(_ section: DesktopSettingsSection?, open: () -> Void) {
+    // Unhiding the app can deliver activation before the window becomes key.
+    // Only that activation belongs to Settings. Later app-switcher opens are ordinary.
+    func consumeActivation() -> Bool {
+        defer { awaitingActivation = false }
+        return awaitingActivation
+    }
+
+    func reveal(_ section: DesktopSettingsSection?, appIsActive: Bool = true,
+                prepare: () -> Void = {}, open: () -> Void) {
+        if !appIsActive { awaitingActivation = true }
         if let section { selection = section }
+        prepare()
         guard let window, window.isVisible || window.isMiniaturized else {
             open()
             return
@@ -119,6 +131,7 @@ struct DesktopSettingsWindow: View {
         .background(SettingsWindowReference())
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
             guard let window = event.object as? NSWindow, window === navigation.window else { return }
+            _ = navigation.consumeActivation()
             settings.cancelDraft()
         }
     }
