@@ -1,10 +1,12 @@
 import AppKit
+import Combine
 import OSLog
 import PersonaStackCore
 import WebKit
 
 @MainActor
-final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply {
+final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply, ObservableObject {
+    @Published private(set) var connectionsRevision = UUID()
     static let shared = LocalSessionManager(validateMCP: LocalSessionMCPRedirectValidator.validate)
     private let logger = Logger(subsystem: "ai.personastack.desktop", category: "local-session")
     private final class Page {
@@ -125,6 +127,7 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply {
             let values = try JSONSerialization.jsonObject(with: JSONEncoder().encode(records))
             return ["ok": true, "connections": values]
         case .remove(let scope, let harness, let id):
+            defer { connectionsRevision = UUID() }
             return try await remove(scope: scope, harness: harness, id: id, page: page)
         case .check(let scope, let harness, let id), .reconnect(let scope, let harness, let id):
             guard page.pending.scope == scope else { throw LocalSessionError.staleRequest }
@@ -137,6 +140,7 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply {
         case .prepare(let scope, let persona, let harness, let workspace):
             return try await prepare(scope: scope, persona: persona, harness: harness, workspace: workspace, page: page)
         case .configure(let scope, let id, let data):
+            defer { connectionsRevision = UUID() }
             return try await configure(scope: scope, id: id, data: data, page: page)
         }
     }
@@ -158,6 +162,7 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply {
         if let selected = page.selectedProfiles[harness], choices[selected] == nil {
             page.pending.invalidate()
             page.selectedProfiles[harness] = nil
+            connectionsRevision = UUID()
         }
         page.profiles[harness] = choices
         if page.selectedProfiles[harness] == nil {
@@ -172,6 +177,7 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply {
         guard page.profiles[harness]?[id].map({ Self.sameProfile($0, target) }) == true else { throw LocalSessionError.staleRequest }
         page.pending.invalidate()
         page.selectedProfiles[harness] = id
+        connectionsRevision = UUID()
         return ["ok": true]
     }
 

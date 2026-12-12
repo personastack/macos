@@ -119,6 +119,22 @@ struct ManagedMCPHarnessTests {
         #expect(throws: ManagedMCPError.unavailable) { try fixture.perform(.check) }
     }
 
+    @Test func aProfileChangeAfterDiscoveryCannotAuthorizeAnyAction() throws {
+        let first = try MCPFixture(.pi)
+        let second = try MCPFixture(.pi)
+        let previous = first.cli.ownershipKey(.production)
+        try second.perform(.configure)
+        let calls = second.calls
+        for action in ManagedMCPAction.allCases {
+            #expect(throws: ManagedMCPError.changedEntry) {
+                try second.cli.perform(action, configuration: .production,
+                                       preferences: second.preferences, expectedProfile: previous)
+            }
+        }
+        #expect(second.calls == calls)
+        #expect(try second.perform(.check) == .checked)
+    }
+
     @Test func partialSetupAndEditedEntry() throws {
         let fixture = try MCPFixture(.pi)
         fixture.omitWrite = true

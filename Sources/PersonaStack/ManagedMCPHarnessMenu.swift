@@ -2,33 +2,12 @@ import AppKit
 import PersonaStackCore
 import SwiftUI
 
-struct ManagedMCPHarnessMenu: View {
-    @ObservedObject private var controller = ManagedMCPHarnessController.shared
-    @ObservedObject private var settings = DesktopEnvironmentSettings.shared
-
-    var body: some View {
-        ForEach(ManagedMCPHarness.allCases, id: \.rawValue) { harness in
-            Menu(harness.title) {
-                if controller.busy { Text("Working on a CLI connection…") }
-                if !settings.hasTrustedConfiguration { Text("Save all three URLs in Server Settings first.") }
-                Group {
-                    Button("Configure Persona…") { controller.start(.configure, harness) }
-                    Button("Check Setup") { controller.start(.check, harness) }
-                    Button("Reconnect MCP…") { controller.start(.reconnect, harness) }
-                    Button("Remove Persona…") { controller.start(.remove, harness) }
-                }
-                .disabled(controller.busy || settings.isApplying || !settings.hasTrustedConfiguration)
-            }
-        }
-    }
-}
-
 @MainActor
 final class ManagedMCPHarnessController: ObservableObject {
     static let shared = ManagedMCPHarnessController()
     @Published private(set) var busy = false
 
-    func start(_ action: ManagedMCPAction, _ harness: ManagedMCPHarness) {
+    func start(_ action: ManagedMCPAction, _ harness: ManagedMCPHarness, profile: String) {
         let settings = DesktopEnvironmentSettings.shared
         guard !busy, !settings.isApplying, settings.hasTrustedConfiguration else { return }
         let configuration = settings.configuration
@@ -41,13 +20,15 @@ final class ManagedMCPHarnessController: ObservableObject {
         Task {
             defer { busy = false }
             do {
-                let cli = try await Task.detached { try ManagedMCPCLI.discover(harness) }.value
                 if action == .configure || action == .reconnect {
                     try await LocalSessionMCPRedirectValidator.validate(configuration.mcpEndpointURL)
                 }
+                let cli = try await Task.detached { try ManagedMCPCLI.discover(harness) }.value
                 guard generation == settings.generation, configuration == settings.configuration,
                       !settings.isApplying, settings.hasTrustedConfiguration else { throw ManagedMCPError.unconfirmed }
-                let result = try await Task.detached { try cli.perform(action, configuration: configuration) }.value
+                let result = try await Task.detached {
+                    try cli.perform(action, configuration: configuration, expectedProfile: profile)
+                }.value
                 switch result {
                 case .configured:
                     show(harness, "The local entry is configured. Check the connection in \(harness.title) before using your persona.")

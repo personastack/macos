@@ -66,6 +66,7 @@ public enum LocalSessionProbe {
         let command = "exec /bin/sh -c " + LocalSessionLauncher.shellQuote(script)
         let output = try run(executable: URL(fileURLWithPath: "/bin/bash"),
                              arguments: LocalSessionLauncher.loginArguments(shell: selectedShell, command: command), environment: inheritedEnvironment)
+        guard output.contains("\n\(marker)\0") else { throw LocalSessionError.probeFailed }
         let fields = try parseEnvironment(output, marker: marker)
         let executable = URL(fileURLWithPath: fields[0])
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { throw LocalSessionError.missingHarness }
@@ -116,7 +117,7 @@ public enum LocalSessionProbe {
         process.executableURL = executable; process.arguments = arguments; process.environment = environment
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
-        do { try process.run() } catch { throw LocalSessionError.missingHarness }
+        do { try process.run() } catch { throw LocalSessionError.probeFailed }
         pipe.fileHandleForWriting.closeFile()
         let descriptor = pipe.fileHandleForReading.fileDescriptor
         _ = fcntl(descriptor, F_SETFL, O_NONBLOCK)
@@ -129,12 +130,12 @@ public enum LocalSessionProbe {
             if count > 0 { output.append(contentsOf: buffer.prefix(count)) }
             if output.count > 256 * 1024 || ProcessInfo.processInfo.systemUptime >= deadline {
                 if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                throw LocalSessionError.missingHarness
+                throw LocalSessionError.probeFailed
             }
             if !process.isRunning && count <= 0 { break }
             if count <= 0 { Thread.sleep(forTimeInterval: 0.01) }
         }
-        guard process.terminationStatus == 0, let value = String(data: output, encoding: .utf8) else { throw LocalSessionError.missingHarness }
+        guard process.terminationStatus == 0, let value = String(data: output, encoding: .utf8) else { throw LocalSessionError.probeFailed }
         return value
     }
 }

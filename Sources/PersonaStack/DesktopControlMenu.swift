@@ -4,7 +4,9 @@ import PersonaStackCore
 import ServiceManagement
 import SwiftUI
 
+@MainActor
 private final class DesktopControlMenuStatus: ObservableObject {
+    static let shared = DesktopControlMenuStatus()
     @Published var revision = 0
     private var refresh: AnyCancellable?
 
@@ -20,38 +22,9 @@ struct DesktopControlMenu: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject private var serverSettings = DesktopEnvironmentSettings.shared
     @AppStorage("desktopControlLoginItemError") private var loginItemError = ""
-    @AppStorage("desktopControlRepairError") private var repairError = ""
-    @StateObject private var status = DesktopControlMenuStatus()
-    @State private var changingLoginItem = false
+    @ObservedObject private var status = DesktopControlMenuStatus.shared
     @ObservedObject private var presentation = DesktopControlPresentationStore.shared
-
-    private var relayEnabled: Bool {
-        get { serverSettings.hasTrustedConfiguration && UserDefaults.standard.bool(forKey: preferenceKey(DesktopControlPreferenceKeys.relayEnabled)) }
-        nonmutating set {
-            guard serverSettings.hasTrustedConfiguration else { return }
-            UserDefaults.standard.set(newValue, forKey: preferenceKey(DesktopControlPreferenceKeys.relayEnabled))
-        }
-    }
-
-    private var relayPaused: Bool {
-        get {
-            serverSettings.hasTrustedConfiguration
-                && (UserDefaults.standard.bool(forKey: preferenceKey(DesktopControlPreferenceKeys.relayPaused))
-                    || DesktopControlRuntime.shared.paused)
-        }
-        nonmutating set {
-            guard serverSettings.hasTrustedConfiguration else { return }
-            UserDefaults.standard.set(newValue, forKey: preferenceKey(DesktopControlPreferenceKeys.relayPaused))
-        }
-    }
-
-    private var relayError: String {
-        get { serverSettings.hasTrustedConfiguration ? UserDefaults.standard.string(forKey: preferenceKey(DesktopControlPreferenceKeys.relayError)) ?? "" : "" }
-        nonmutating set {
-            guard serverSettings.hasTrustedConfiguration else { return }
-            UserDefaults.standard.set(newValue, forKey: preferenceKey(DesktopControlPreferenceKeys.relayError))
-        }
-    }
+    private let relay = DesktopRelayPreferences()
 
     var body: some View {
         Button("Open PersonaStack") {
@@ -59,20 +32,6 @@ struct DesktopControlMenu: View {
                 openWindow(id: "personastack-main")
             }
         }
-        Menu("Harnesses") {
-            ForEach(LocalSessionHarness.allCases, id: \.rawValue) { harness in
-                Menu(harness.displayName) {
-                    Button("Configure Persona…") { openDesktopFlow(path: "/user/desktop/harnesses", query: ["harness": harness.rawValue, "mode": "configure"]) }
-                    Button("Remove Persona…") { openDesktopFlow(path: "/user/desktop/harnesses", query: ["harness": harness.rawValue, "mode": "remove"]) }
-                }
-            }
-            ManagedMCPHarnessMenu()
-        }
-        Menu("Skills") {
-            Button("Upload to Workspace…") { openDesktopFlow(path: "/user/desktop/skills", query: ["direction": "upload"]) }
-            Button("Download from Workspace…") { openDesktopFlow(path: "/user/desktop/skills", query: ["direction": "download"]) }
-        }
-        AgentBridgeMenu()
         Divider()
         connectionStatus
         if let activity = presentation.snapshot.activity {
@@ -91,44 +50,26 @@ struct DesktopControlMenu: View {
             }
             .disabled(!action.isEnabled)
         }
+        Divider()
         Menu {
-            desktopControlActions
+            Text(DesktopControlRuntime.shared.isCuaReady() ? "CUA: Ready" : "CUA: Not ready")
+            Button("Desktop Control Settings…") {
+                DesktopSettingsNavigation.shared.show(.desktopControl, openWindow: openWindow)
+            }
         } label: {
             Label { Text("Desktop Control") } icon: {
                 Image(nsImage: DesktopControlIcon.image).renderingMode(.original)
             }
         }
+        AgentBridgeMenu()
         IMessageMenu()
         Divider()
-        Menu("Settings") {
-            DesktopConcernNotificationsMenuItem()
-            DesktopServerSettingsMenuItem()
-            let service = DesktopLoginItemRegistration.Service.current
-            Group {
-                Toggle("Launch at Login", isOn: Binding(
-                    get: { service.launchAtLoginEnabled },
-                    set: { enabled in setLaunchAtLogin(enabled) }
-                ))
-                if !service.launchAtLoginEnabled && service.awaitingApproval {
-                    Button("Cancel Launch at Login Request") { setLaunchAtLogin(false) }
-                }
-            }
-            .disabled(changingLoginItem || service.hasPendingRegistration || !service.isAcceptingRegistrations)
-            Divider()
-            DesktopAutomaticUpdatesMenuItem()
-        }
-        Menu("Updates") {
-            DesktopUpdatesMenuSection()
-        }
+        Button("Settings…") { DesktopSettingsNavigation.shared.show(openWindow: openWindow) }
+        Button("Check for Updates…") { DesktopUpdater.shared.checkForUpdates() }
         Divider()
         Button("Quit PersonaStack") {
             NSApp.terminate(nil)
         }
-    }
-
-    private func openDesktopFlow(path: String, query: [String: String]) {
-        MainWebViewHost.shared.openDesktopFlow(path: path, query: query)
-        MainWebViewHost.showMainWindow { openWindow(id: "personastack-main") }
     }
 
     private var connectionStatus: some View {
@@ -142,65 +83,22 @@ struct DesktopControlMenu: View {
             .foregroundStyle(statusColor)
             .onReceive(status.objectWillChange) { _ in
                 DesktopLoginItemRegistration.clearResolvedApprovalError()
-                let savedRepairError = UserDefaults.standard.string(forKey: "desktopControlRepairError") ?? ""
-                if repairError != savedRepairError { repairError = savedRepairError }
-                let savedLoginItemError = UserDefaults.standard.string(forKey: "desktopControlLoginItemError") ?? ""
-                if loginItemError != savedLoginItemError { loginItemError = savedLoginItemError }
             }
     }
 
     private var relayAction: DesktopMenuRelayAction? {
-        DesktopMenuRelayAction(relayEnabled: relayEnabled, relayPaused: relayPaused,
-                               hasError: !relayError.isEmpty,
+        DesktopMenuRelayAction(relayEnabled: relay.relayEnabled, relayPaused: relay.relayPaused,
+                               hasError: !relay.relayError.isEmpty,
                                hasTrustedConfiguration: serverSettings.hasTrustedConfiguration,
                                environmentSwitchPending: DesktopControlRuntime.shared.hasPendingEnvironmentSwitch,
                                activelyControlling: presentation.snapshot.activity != nil,
                                cleanupPending: presentation.snapshot.cleanupPending)
     }
 
-    @ViewBuilder
-    private var desktopControlActions: some View {
-        if !relayError.isEmpty {
-            Text(relayError)
-                .font(.caption)
-                .foregroundStyle(.red)
-        }
-        if !repairError.isEmpty && !DesktopControlRuntime.shared.isCuaReady() {
-            Text(repairError)
-                .font(.caption)
-                .foregroundStyle(.red)
-        }
-        Text(DesktopControlRuntime.shared.isCuaReady() ? "CUA: Ready" : "CUA: Not ready")
-        if !DesktopControlRuntime.shared.isCuaReady() {
-            Text(DesktopControlRuntime.shared.cuaSetupMessage).font(.caption)
-        }
-        Text(DesktopControlRuntime.shared.gatewayConnected ? "PersonaStack: Connected" : "PersonaStack: Disconnected")
-        Button("Set Up CUA…") {
-            CuaSetupWindow.shared.presentForRepair()
-        }
-        Button("Diagnostics…") {
-            DesktopControlDiagnosticsWindow.shared.present()
-        }
-        Button("Check CUA Connection") {
-            DesktopControlDiagnosticsWindow.shared.present(checkConnection: true)
-        }
-        .disabled(DesktopControlRuntime.shared.isDisconnecting)
-        if relayEnabled || DesktopControlRuntime.shared.hasPendingEnvironmentSwitch {
-            Divider()
-            Button("Disconnect This Mac…", role: .destructive) {
-                confirmDisconnect()
-            }
-        }
-    }
-
-    private func preferenceKey(_ key: (DesktopEnvironmentConfiguration) -> String) -> String {
-        key(serverSettings.configuration)
-    }
-
     private var relayStatus: String {
         _ = status.revision
         if !serverSettings.hasTrustedConfiguration { return "Set all three server URLs to enable Desktop Control" }
-        if DesktopControlRuntime.shared.hasPendingEnvironmentSwitch { return "Server change incomplete. Retry Server Settings, check the CUA connection, or disconnect." }
+        if DesktopControlRuntime.shared.hasPendingEnvironmentSwitch { return "Server change incomplete. Retry Settings → Servers, check the CUA connection, or disconnect." }
         return presentation.snapshot.message
     }
 
@@ -217,14 +115,14 @@ struct DesktopControlMenu: View {
     private func toggleRelay() {
         loginItemError = ""
         let runtime = DesktopControlRuntime.shared
-        if runtime.presentationSnapshot().activity != nil || (relayEnabled && !relayPaused && relayError.isEmpty) {
+        if runtime.presentationSnapshot().activity != nil || (relay.relayEnabled && !relay.relayPaused && relay.relayError.isEmpty) {
             guard let generation = runtime.beginPause() else { return }
-            relayPaused = true
+            relay.relayPaused = true
             presentation.refresh()
             Task {
                 await runtime.pause(generation: generation)
                 guard runtime.isCurrentLifecycle(generation) else { return }
-                relayPaused = runtime.paused
+                relay.relayPaused = runtime.paused
                 presentation.refresh()
             }
             return
@@ -236,7 +134,7 @@ struct DesktopControlMenu: View {
     private func resumeRelay() async {
         let runtime = DesktopControlRuntime.shared
         var generation: UUID?
-        relayError = ""
+        relay.relayError = ""
         do {
             let current = try runtime.beginResume()
             generation = current
@@ -244,20 +142,83 @@ struct DesktopControlMenu: View {
             try await runtime.resume(generation: current)
             guard runtime.isCurrentLifecycle(current) else { return }
             guard runtime.hasActiveInstallation else {
-                relayEnabled = false
-                relayPaused = false
-                relayError = "No active Desktop Control configuration remains. Open PersonaStack to add one."
+                relay.relayEnabled = false
+                relay.relayPaused = false
+                relay.relayError = "No active Desktop Control configuration remains. Open PersonaStack to add one."
                 return
             }
-            relayEnabled = true
-            relayPaused = false
+            relay.relayEnabled = true
+            relay.relayPaused = false
         } catch is CancellationError {
             return
         } catch {
             guard let generation, runtime.isCurrentLifecycle(generation) else { return }
-            relayError = DesktopControlRuntime.connectionFailureMessage(error)
-            relayEnabled = runtime.hasActiveInstallation
-            relayPaused = runtime.paused
+            relay.relayError = DesktopControlRuntime.connectionFailureMessage(error)
+            relay.relayEnabled = runtime.hasActiveInstallation
+            relay.relayPaused = runtime.paused
+        }
+    }
+}
+
+@MainActor
+private struct DesktopRelayPreferences {
+    private var serverSettings: DesktopEnvironmentSettings { .shared }
+
+    var relayEnabled: Bool {
+        get { serverSettings.hasTrustedConfiguration && UserDefaults.standard.bool(forKey: preferenceKey(DesktopControlPreferenceKeys.relayEnabled)) }
+        nonmutating set {
+            guard serverSettings.hasTrustedConfiguration else { return }
+            UserDefaults.standard.set(newValue, forKey: preferenceKey(DesktopControlPreferenceKeys.relayEnabled))
+        }
+    }
+
+    var relayPaused: Bool {
+        get {
+            serverSettings.hasTrustedConfiguration
+                && (UserDefaults.standard.bool(forKey: preferenceKey(DesktopControlPreferenceKeys.relayPaused))
+                    || DesktopControlRuntime.shared.paused)
+        }
+        nonmutating set {
+            guard serverSettings.hasTrustedConfiguration else { return }
+            UserDefaults.standard.set(newValue, forKey: preferenceKey(DesktopControlPreferenceKeys.relayPaused))
+        }
+    }
+
+    var relayError: String {
+        get { serverSettings.hasTrustedConfiguration ? UserDefaults.standard.string(forKey: preferenceKey(DesktopControlPreferenceKeys.relayError)) ?? "" : "" }
+        nonmutating set {
+            guard serverSettings.hasTrustedConfiguration else { return }
+            UserDefaults.standard.set(newValue, forKey: preferenceKey(DesktopControlPreferenceKeys.relayError))
+        }
+    }
+
+    private func preferenceKey(_ key: (DesktopEnvironmentConfiguration) -> String) -> String {
+        key(serverSettings.configuration)
+    }
+}
+
+struct GeneralSettingsView: View {
+    @AppStorage("desktopControlLoginItemError") private var loginItemError = ""
+    @State private var changingLoginItem = false
+    @ObservedObject private var status = DesktopControlMenuStatus.shared
+
+    var body: some View {
+        let _ = status.revision
+        let service = DesktopLoginItemRegistration.Service.current
+        Group {
+            Toggle("Launch at Login", isOn: Binding(
+                get: { service.launchAtLoginEnabled },
+                set: { enabled in setLaunchAtLogin(enabled) }
+            ))
+            if !service.launchAtLoginEnabled && service.awaitingApproval {
+                Button("Cancel Launch at Login Request") { setLaunchAtLogin(false) }
+            }
+        }
+        .disabled(changingLoginItem || service.hasPendingRegistration || !service.isAcceptingRegistrations)
+        Text("Open PersonaStack automatically when you sign in. Turning this off also disables automatic recovery after a crash.")
+            .foregroundStyle(.secondary)
+        if !loginItemError.isEmpty {
+            Text(loginItemError).foregroundStyle(.red)
         }
     }
 
@@ -293,6 +254,54 @@ struct DesktopControlMenu: View {
             return error.localizedDescription
         }
     }
+}
+
+struct DesktopControlSettingsView: View {
+    @AppStorage("desktopControlLoginItemError") private var loginItemError = ""
+    @AppStorage("desktopControlRepairError") private var repairError = ""
+    @ObservedObject private var status = DesktopControlMenuStatus.shared
+    @ObservedObject private var serverSettings = DesktopEnvironmentSettings.shared
+    private let relay = DesktopRelayPreferences()
+
+    var body: some View {
+        let _ = status.revision
+        if !loginItemError.isEmpty {
+            Text(loginItemError).foregroundStyle(.red)
+        }
+        if !relay.relayError.isEmpty {
+            Text(relay.relayError)
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+        if !repairError.isEmpty && !DesktopControlRuntime.shared.isCuaReady() {
+            Text(repairError)
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+        Text(DesktopControlRuntime.shared.isCuaReady() ? "CUA: Ready" : "CUA: Not ready")
+        if !DesktopControlRuntime.shared.isCuaReady() {
+            Text(DesktopControlRuntime.shared.cuaSetupMessage).font(.caption)
+        }
+        Text(DesktopControlRuntime.shared.gatewayConnected ? "PersonaStack: Connected" : "PersonaStack: Disconnected")
+        Divider()
+        Button("Set Up CUA…") {
+            CuaSetupWindow.shared.presentForRepair()
+        }
+        Button("Diagnostics…") {
+            DesktopControlDiagnosticsWindow.shared.present()
+        }
+        Button("Check CUA Connection") {
+            DesktopControlDiagnosticsWindow.shared.present(checkConnection: true)
+        }
+        .disabled(DesktopControlRuntime.shared.isDisconnecting || serverSettings.isApplying)
+        if relay.relayEnabled || DesktopControlRuntime.shared.hasPendingEnvironmentSwitch {
+            Divider()
+            Button("Disconnect This Mac…", role: .destructive) {
+                confirmDisconnect()
+            }
+            .disabled(DesktopControlRuntime.shared.isDisconnecting || serverSettings.isApplying)
+        }
+    }
 
     @MainActor
     private func confirmDisconnect() {
@@ -308,7 +317,7 @@ struct DesktopControlMenu: View {
     @MainActor
     private func disconnectRelay() async {
         loginItemError = ""
-        relayError = ""
+        relay.relayError = ""
         let runtime = DesktopControlRuntime.shared
         var generation: UUID?
         do {
@@ -316,23 +325,22 @@ struct DesktopControlMenu: View {
             generation = current
             try await runtime.disconnect(generation: current)
             guard runtime.isCurrentLifecycle(current) else { return }
-            relayEnabled = false
-            relayPaused = false
+            relay.relayEnabled = false
+            relay.relayPaused = false
         } catch is CancellationError {
             return
         } catch {
             guard let generation, runtime.isCurrentLifecycle(generation) else { return }
             if runtime.hasActiveInstallation {
-                relayEnabled = true
-                relayPaused = true
+                relay.relayEnabled = true
+                relay.relayPaused = true
             } else {
-                relayEnabled = false
-                relayPaused = false
+                relay.relayEnabled = false
+                relay.relayPaused = false
             }
             loginItemError = error.localizedDescription
         }
     }
-
 }
 
 enum DesktopMachineDisconnectConfirmation {

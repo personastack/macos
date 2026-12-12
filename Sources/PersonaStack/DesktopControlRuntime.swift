@@ -212,7 +212,7 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
     }
     var cuaSetupBlockReason: String? {
         if disconnecting { return "PersonaStack is disconnecting this Mac. Wait for it to finish, then check again." }
-        if environmentSwitchPending { return "The server change needs attention. Complete it in Server Settings, then check CUA again." }
+        if environmentSwitchPending { return "The server change needs attention. Complete it in Settings → Servers, then check CUA again." }
         if executorCleanupFailed { return "Remote control cleanup needs attention. Retry Stop PersonaStack Control before setting up CUA." }
         if executorCleanupInProgress { return "PersonaStack is stopping remote control. Wait for it to finish, then check again." }
         if repairInProgress || executor.nativeVerificationInProgress {

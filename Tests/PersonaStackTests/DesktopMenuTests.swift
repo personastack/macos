@@ -86,7 +86,7 @@ func launchAtLoginMenuUsesSharedCurrentExecutableOwnerAndPreservesSettingsFeedba
             status = outcome == "approval" ? .requiresApproval : .enabled
         })
     if outcome == "terminal" { service.stopAdmission(terminal: true) }
-    let error = await DesktopControlMenu.requestLaunchAtLogin(register: {
+    let error = await GeneralSettingsView.requestLaunchAtLogin(register: {
         try await DesktopLoginItemRegistration.registerCurrentExecutable(preferences: preferences,
             bundleURL: URL(fileURLWithPath: "/Applications/PersonaStack.app"), volumeIsReadOnly: false,
             signatureValid: { _ in outcome != "signature" }, identity: { _ in "current" }, service: service)
@@ -125,7 +125,7 @@ func launchAtLoginOffSurvivesReopenAndStillAllowsExplicitSetup(owner: String) as
         })
     #expect(service.launchAtLoginEnabled == (owner != "pending"))
     #expect(service.awaitingApproval == (owner == "pending"))
-    let error = await DesktopControlMenu.requestLaunchAtLogin(false, register: {
+    let error = await GeneralSettingsView.requestLaunchAtLogin(false, register: {
         Issue.record("Disabling must never register a login item")
         return .enabled
     }, disable: {
@@ -161,7 +161,7 @@ func launchAtLoginOffDoesNotClaimUnconfirmedRemoval(failure: String) async throw
     }, legacyStatus: { failure == "legacy" ? .enabled : .notFound },
         unregisterLegacy: { throw CocoaError(.fileWriteUnknown) }, register: { Issue.record("No registration on Off") })
     if failure == "terminal" { service.stopAdmission(terminal: true) }
-    let error = await DesktopControlMenu.requestLaunchAtLogin(false, disable: {
+    let error = await GeneralSettingsView.requestLaunchAtLogin(false, disable: {
         try await DesktopLoginItemRegistration.disableLaunchAtLogin(preferences: preferences,
             bundleURL: URL(fileURLWithPath: "/Applications/PersonaStack.app"), volumeIsReadOnly: false,
             signatureValid: { _ in failure != "signature" }, service: service)

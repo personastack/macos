@@ -51,7 +51,7 @@ public struct ManagedMCPCLI: Sendable {
         let shell = try LocalSessionProbe.loginShell()
         let probe = try SystemCuaProcessRunner(timeout: 8).run(URL(fileURLWithPath: "/bin/bash"),
             arguments: LocalSessionLauncher.loginArguments(shell: shell, command: "exec /bin/sh -c " + LocalSessionLauncher.shellQuote(script)))
-        guard probe.status == 0 else { throw ManagedMCPError.missingCLI }
+        guard probe.status == 0 else { throw ManagedMCPError.unconfirmed }
         let fields = try parseDiscovery(probe.stdout, marker: marker)
         let executable = fields[0]
         guard FileManager.default.isExecutableFile(atPath: executable) else { throw ManagedMCPError.missingCLI }
@@ -105,14 +105,15 @@ public struct ManagedMCPCLI: Sendable {
 
     static func parseDiscovery(_ output: Data, marker: String) throws -> [String] {
         guard let result = String(data: output, encoding: .utf8),
-              let boundary = result.range(of: "\n" + marker + "\0") else { throw ManagedMCPError.missingCLI }
+              let boundary = result.range(of: "\n" + marker + "\0") else { throw ManagedMCPError.unconfirmed }
         var fields = String(result[boundary.upperBound...]).components(separatedBy: "\0")
-        guard fields.count == 8, fields.removeLast().isEmpty else { throw ManagedMCPError.missingCLI }
+        guard fields.count == 8, fields.removeLast().isEmpty else { throw ManagedMCPError.unconfirmed }
         fields[0] = fields[0].trimmingCharacters(in: .newlines)
+        guard !fields[0].isEmpty else { throw ManagedMCPError.missingCLI }
         guard fields.prefix(3).allSatisfy({ !$0.isEmpty }),
               fields.prefix(6).allSatisfy({ $0.isEmpty || $0.hasPrefix("/") }),
               fields.allSatisfy({ $0.rangeOfCharacter(from: .controlCharacters) == nil })
-        else { throw ManagedMCPError.missingCLI }
+        else { throw ManagedMCPError.unconfirmed }
         return fields
     }
 

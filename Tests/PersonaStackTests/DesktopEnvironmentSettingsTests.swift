@@ -7,6 +7,35 @@ import WebKit
 @Suite(.serialized)
 struct DesktopEnvironmentSettingsTests {
     @Test @MainActor
+    func sidebarSwitchPreservesDraftAndCancelRestoresStoredServer() throws {
+        let suite = "DesktopEnvironmentSettingsTests.\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = DesktopEnvironmentConfigurationStore(preferences: preferences)
+        try store.save(.lan)
+        let lifecycle = SettingsLifecycleFixture()
+        let settings = DesktopEnvironmentSettings(store: store, lifecycle: lifecycle)
+        let navigation = DesktopSettingsNavigation()
+        navigation.selection = .servers
+        let generation = settings.generation
+        settings.draftAppURL = "https://draft.example"
+        settings.draftGatewayURL = "invalid"
+        settings.draftMCPURL = ""
+        settings.validationMessage = "Invalid"
+        navigation.selection = .updates
+        navigation.selection = .servers
+        #expect(settings.draftAppURL == "https://draft.example")
+        settings.cancelDraft()
+        #expect(settings.draftAppURL == DesktopEnvironmentConfiguration.lan.appURL.absoluteString)
+        #expect(settings.draftGatewayURL == DesktopEnvironmentConfiguration.lan.gatewayURL.absoluteString)
+        #expect(settings.draftMCPURL == DesktopEnvironmentConfiguration.lan.mcpURL.absoluteString)
+        #expect(settings.validationMessage == nil)
+        #expect(settings.generation == generation)
+        #expect(try store.load() == .lan)
+        #expect(lifecycle.events.isEmpty)
+    }
+
+    @Test @MainActor
     func customDiagnosticAppURLLoadsWithoutGrantingNativeServiceTrust() throws {
         let suite = "DesktopEnvironmentSettingsTests.\(UUID().uuidString)"
         let preferences = try #require(UserDefaults(suiteName: suite))
@@ -84,7 +113,7 @@ struct DesktopEnvironmentSettingsTests {
         let next = try DesktopEnvironmentConfiguration(
             appURL: "https://app.example", gatewayURL: "https://gateway.example", mcpURL: "https://mcp.example")
         #expect(await settings.apply(next) == false)
-        #expect(settings.errorMessage?.contains("Harnesses") == true)
+        #expect(settings.errorMessage?.contains("CLI Connections") == true)
         #expect(lifecycle.events.isEmpty)
         #expect(try store.load() == nil)
         busy = false

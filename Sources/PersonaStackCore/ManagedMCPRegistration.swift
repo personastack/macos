@@ -13,7 +13,7 @@ public enum ManagedMCPResult: Equatable, Sendable {
 extension ManagedMCPCLI {
     // A fresh, unguessable CLI server name is also the local ownership receipt.
     // Keep it across partial adds so a retry can inspect the same entry.
-    func ownershipKey(_ configuration: DesktopEnvironmentConfiguration) -> String {
+    public func ownershipKey(_ configuration: DesktopEnvironmentConfiguration) -> String {
         let profile = configurationFiles.map { $0.deletingLastPathComponent().resolvingSymlinksInPath().path }
         let scope = [harness.rawValue, configuration.preferenceIdentity] + profile
         let digest = SHA256.hash(data: Data(scope.joined(separator: "\0").utf8))
@@ -21,8 +21,9 @@ extension ManagedMCPCLI {
     }
 
     public func perform(_ action: ManagedMCPAction, configuration: DesktopEnvironmentConfiguration,
-                        preferences: UserDefaults = .standard) throws -> ManagedMCPResult {
+                        preferences: UserDefaults = .standard, expectedProfile: String? = nil) throws -> ManagedMCPResult {
         let key = ownershipKey(configuration)
+        if let expectedProfile, key != expectedProfile { throw ManagedMCPError.changedEntry }
         let endpoint = configuration.mcpEndpointURL
         let stored = preferences.string(forKey: key).flatMap(UUID.init(uuidString:))
         guard stored != nil || action == .configure else { throw ManagedMCPError.unavailable }

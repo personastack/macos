@@ -19,7 +19,7 @@ extension DesktopEnvironmentConfigurationError: LocalizedError {
         case .invalidURL(.gateway): "Enter an HTTP or HTTPS base URL for the PersonaStack Agent Gateway."
         case .invalidURL(.mcp): "Enter an HTTP or HTTPS base URL for the PersonaStack MCP service."
         case .invalidStoredConfiguration: "Saved PersonaStack server settings are invalid. Review the three server URLs and save them again."
-        case .unconfiguredEnvironment: "This app URL has no trusted Gateway or MCP settings. Enter all three service URLs in Server Settings."
+        case .unconfiguredEnvironment: "This app URL has no trusted Gateway or MCP settings. Enter all three service URLs in Settings → Servers."
         }
     }
 }

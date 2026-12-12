@@ -130,6 +130,11 @@ final class DesktopEnvironmentSettings: ObservableObject {
         }
     }
 
+    func cancelDraft() {
+        guard !isApplying else { return }
+        reloadDraft()
+    }
+
     func apply(_ next: DesktopEnvironmentConfiguration) async -> Bool {
         guard !isApplying else { return false }
         if next == configuration && !requiresApply && !switchNeedsRetry {
@@ -142,7 +147,7 @@ final class DesktopEnvironmentSettings: ObservableObject {
             return errorMessage == nil
         }
         guard !managedHarnessBusy() else {
-            errorMessage = "Wait for the current Harnesses action to finish, then save again."
+            errorMessage = "Wait for the current CLI Connections action to finish, then save again."
             return false
         }
         isApplying = true
@@ -184,14 +189,12 @@ final class DesktopEnvironmentSettings: ObservableObject {
     }
 }
 
-struct DesktopServerSettingsWindow: View {
+struct ServerSettingsView: View {
     @ObservedObject private var settings = DesktopEnvironmentSettings.shared
-    @Environment(\.dismiss) private var dismiss
+    @State private var saved = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("PersonaStack Servers")
-                .font(.title2.weight(.semibold))
             Text("Use the base URL for each service. HTTP and HTTPS are supported.")
                 .foregroundStyle(.secondary)
             Text("HTTP traffic is unencrypted. Use it only on a network you trust.")
@@ -208,20 +211,18 @@ struct DesktopServerSettingsWindow: View {
             HStack {
                 Button("Reset to Production") { load(.production) }
                 Spacer()
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { settings.cancelDraft(); saved = false }
                     .keyboardShortcut(.cancelAction)
                 Button(settings.isApplying ? "Applying…" : "Save and Reload") { save() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(settings.isApplying)
             }
         }
-        .padding(24)
-        .frame(width: 600)
-        .fixedSize(horizontal: false, vertical: true)
-        .onAppear {
-            NSApp.setActivationPolicy(.regular)
-            settings.reloadDraft()
+        .disabled(settings.isApplying)
+        .onChange(of: [settings.draftAppURL, settings.draftGatewayURL, settings.draftMCPURL]) {
+            saved = false
         }
+        if saved { Text("Server settings saved.").foregroundStyle(.secondary) }
     }
 
     private func urlField(_ title: String, placeholder: String, text: Binding<String>) -> some View {
@@ -229,6 +230,7 @@ struct DesktopServerSettingsWindow: View {
             Text(title).font(.headline)
             TextField(placeholder, text: text)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(title)
                 .textContentType(.URL)
                 .autocorrectionDisabled()
         }
@@ -250,42 +252,9 @@ struct DesktopServerSettingsWindow: View {
                 mcpURL: settings.draftMCPURL
             )
             settings.validationMessage = nil
-            Task { if await settings.apply(next) { dismiss() } }
+            Task { saved = await settings.apply(next) }
         } catch {
             settings.validationMessage = error.localizedDescription
         }
-    }
-}
-
-struct DesktopServerSettingsCommands: Commands {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some Commands {
-        CommandGroup(after: .appInfo) {
-            DesktopConcernNotificationsMenuItem()
-            Button("Server Settings…") {
-                MainWebViewHost.showServerSettingsWindow { openWindow(id: "desktop-server-settings") }
-            }
-                .keyboardShortcut("u", modifiers: [.command, .option, .shift])
-        }
-    }
-}
-
-struct DesktopServerSettingsMenuItem: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("Server Settings…") {
-            MainWebViewHost.showServerSettingsWindow { openWindow(id: "desktop-server-settings") }
-        }
-    }
-}
-
-/// Shared by the app menu and the menu-bar Settings menu.
-struct DesktopConcernNotificationsMenuItem: View {
-    @AppStorage(DesktopConcernNotificationSettings.enabledKey) private var enabled = true
-
-    var body: some View {
-        Toggle("Concern Notifications", isOn: $enabled)
     }
 }

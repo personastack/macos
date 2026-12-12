@@ -6,12 +6,13 @@
 
 - Collapse a chat to its avatar with **Collapse Chat**. Click the avatar to return to your draft.
 - Choose **View File** after a download in Chat or Stack Stream to find it in Finder.
-- Set up OpenCode v2, Gemini and Pi from **Harnesses** in the menu bar.
+- Manage Codex, Claude Code, OpenCode v2, Gemini and Pi in **Settings → CLI Connections**.
 
 ## Changed
 
 - Click a stack name in chat to open Stack Settings in the main PersonaStack window while keeping the chat open.
-- Turn **Launch at Login** on or off under **Settings** in the menu bar.
+- Press Command-Comma to open Settings. Find **Launch at Login** under **General**, or choose **Skills**, **Servers** or **Updates** in the sidebar.
+- Pause or resume work directly from the menu bar. Choose **Desktop Control**, **Background Agents** or **iMessage** for quick controls and a shortcut to each settings page.
 
 - Set up HermesAgent and OpenClaw through Background Agents in the macOS app. Setup preserves the persona’s pause setting. Send test wake is a separate action.
 

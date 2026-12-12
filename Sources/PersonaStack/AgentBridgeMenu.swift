@@ -1,90 +1,18 @@
 import AppKit
 import PersonaStackCore
+import ServiceManagement
 import SwiftUI
 
 struct AgentBridgeMenu: View {
     @Environment(\.openWindow) private var openWindow
-    @AppStorage("agentBridge.backgroundError") private var backgroundError = ""
-    @State private var message = ""
-    @State private var working = false
-    @State private var admissionPaused = false
-    @State private var localMessage = "Status not checked."
-    @State private var localWorking = false
 
     var body: some View {
-        Group {
-            Menu("Agents on This Mac") {
-                Text(localMessage).font(.caption)
-                Button("Open Settings…") { openLocalSettings() }
-                Button("Check Status") { localAction(.status) }.disabled(localWorking)
-                Button("Stop") { localAction(.stop) }.disabled(localWorking)
-                Button("Resume") { localAction(.resume) }.disabled(localWorking)
-                Divider()
-                Button("Remove Local Data…") { localAction(.remove) }.disabled(localWorking)
-            }
-            Menu("Hermes/OpenClaw") {
-                Text("Linked profiles keep running after Quit or signing out. Work requires an awake, signed-in Mac.")
-                if !message.isEmpty { Text(message).font(.caption) }
-                if !backgroundError.isEmpty { Text(backgroundError).font(.caption) }
-                Button("Enable Background Agents") { enable() }.disabled(working)
-                Button("Stop Background Agents") { stop() }.disabled(working)
-                if admissionPaused {
-                    Button("Resume Background Agents") { resume() }.disabled(working)
-                }
-            }
-        }
-    }
-
-    private enum LocalAction: Equatable { case status, stop, resume, remove }
-
-    private func localAction(_ action: LocalAction) {
-        if action == .stop, !confirmLocalStop() { return }
-        if action == .remove, !confirmLocalRemoval() { return }
-        localWorking = true
-        Task { @MainActor in
-            defer { localWorking = false }
-            do {
-                let service = AgentBridgeService.shared
-                switch action {
-                case .status: break
-                case .stop:
-                    try await service.stopLocalRuntime()
-                    do { localMessage = Self.localStatus(try await service.localRuntimeSnapshot()) }
-                    catch { localMessage = "Local runtime stop was confirmed. Current status is unavailable. Check again." }
-                    do {
-                        try await service.retireIfUnused()
-                        DesktopUpdater.shared.restoreAutomaticDownloadsAfterAgentsStopped()
-                    } catch {
-                        localMessage = Self.localStopCleanupFailure(error as? AgentBridgeFailure)
-                    }
-                    return
-                case .resume:
-                    try DesktopUpdater.shared.prepareToEnableBackgroundAgents()
-                    try await service.resumeLocalRuntime()
-                case .remove:
-                    try await service.removeLocalRuntimeData()
-                    localMessage = "Local runtime files were removed. Cloud connection settings may still need attention."
-                    do {
-                        try await service.retireIfUnused()
-                        DesktopUpdater.shared.restoreAutomaticDownloadsAfterAgentsStopped()
-                    } catch {
-                        localMessage = "Local runtime files were removed. Background service status is unavailable. Check again."
-                    }
-                    return
-                }
-                let snapshot = try await service.localRuntimeSnapshot()
-                localMessage = Self.localStatus(snapshot)
-            } catch {
-                switch error as? AgentBridgeFailure {
-                case .backgroundApprovalRequired:
-                    localMessage = "Allow PersonaStack in General → Login Items & Extensions, then check again."
-                case .busy, .localRuntimeActive:
-                    localMessage = "A local operation is still finishing. Check again."
-                default:
-                    localMessage = action == .remove
-                        ? "Local removal has not been confirmed. Check status before retrying."
-                        : "Local runtime status is unavailable. Check again. Existing files are retained."
-                }
+        Menu("Background Agents") {
+            Section("Agents on This Mac") { LocalAgentActions() }
+            Section("Hermes/OpenClaw") { ExternalAgentActions() }
+            Divider()
+            Button("Background Agents Settings…") {
+                DesktopSettingsNavigation.shared.show(.backgroundAgents, openWindow: openWindow)
             }
         }
     }
@@ -106,76 +34,89 @@ struct AgentBridgeMenu: View {
         if snapshot.installed { return "Local runtime is stopped. Agent files are retained." }
         return "Local runtime is not installed."
     }
+}
 
-    private func confirmLocalStop() -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Stop agents on this Mac?"
-        alert.informativeText = "This stops the local runtime and interrupts its active work. Agent files are retained. Hermes/OpenClaw connections keep their current state."
-        alert.addButton(withTitle: "Stop")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+struct BackgroundAgentsSettingsView: View {
+    @Environment(\.openWindow) private var openWindow
+    @ObservedObject private var controls = AgentBridgeControls.shared
+    @ObservedObject private var settings = DesktopEnvironmentSettings.shared
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                LocalAgentActions()
+                Divider()
+                Button("Open Agent Locations…") {
+                    DesktopSettingsNavigation.openHosted(path: "/user/kubernetes/clusters", query: [:], openWindow: openWindow)
+                }
+                .disabled(settings.isApplying)
+                Button("Remove Local Data…", role: .destructive) {
+                    Task { await controls.local(.remove) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+        } label: { Label("Agents on This Mac", systemImage: "desktopcomputer") }
+        .disabled(controls.busy)
+
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Linked profiles can keep working after you quit or sign out of PersonaStack. Keep your Mac awake and signed in.")
+                    .foregroundStyle(.secondary)
+                ExternalAgentActions()
+                Divider()
+                Button("Enable Background Agents") { Task { await controls.external(.enable) } }
+                Button("Open Agent Personas…") {
+                    DesktopSettingsNavigation.openHosted(path: "/user/personas", query: [:], openWindow: openWindow)
+                }
+                .disabled(settings.isApplying)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+        } label: { Label("Hermes/OpenClaw", systemImage: "link") }
+        .disabled(controls.busy)
     }
+}
 
-    private func confirmLocalRemoval() -> Bool {
-        let alert = LocalClusterRemovalConfirmation.makeAlert(
-            messageText: "Remove local agent files?",
-            informativeText: "This stops the managed runtime and permanently removes its local agent files. This cannot be undone. Cloud connections may still need attention in Settings. Hermes/OpenClaw files are unchanged.",
-            alertStyle: .warning)
-        return alert.runModal() == .alertFirstButtonReturn
-    }
+private struct LocalAgentActions: View {
+    @ObservedObject private var controls = AgentBridgeControls.shared
 
-    private func openLocalSettings() {
-        MainWebViewHost.shared.openDesktopFlow(path: "/user/kubernetes/clusters", query: [:])
-        MainWebViewHost.showMainWindow { openWindow(id: "personastack-main") }
-    }
-
-    private func enable() {
-        working = true
-        Task { @MainActor in
-            defer { working = false }
-            do {
-                try DesktopUpdater.shared.prepareToEnableBackgroundAgents()
-                try await AgentBridgeService.shared.ensureEnabled()
-                try await AgentBridgeService.shared.resume()
-                admissionPaused = false
-                message = "Background agents enabled."
-            } catch { message = explanation(error) }
+    var body: some View {
+        Text(controls.localMessage).foregroundStyle(.secondary)
+        Group {
+            Button("Check Status") { Task { await controls.local(.status) } }
+            Button("Stop Agents on This Mac…") { Task { await controls.local(.stop) } }
+            Button("Resume Agents on This Mac") { Task { await controls.local(.resume) } }
         }
+        .disabled(controls.busy)
     }
-    private func stop() {
-        working = true
-        Task { @MainActor in
-            defer { working = false }
-            do {
-                try await AgentBridgeService.shared.stopBackground()
-                DesktopUpdater.shared.restoreAutomaticDownloadsAfterAgentsStopped()
-                admissionPaused = false
-                message = "Hermes/OpenClaw background agents stopped. Native runtimes remain installed."
-            } catch {
-                admissionPaused = error as? AgentBridgeFailure == .busy
-                message = explanation(error)
+}
+
+private struct ExternalAgentActions: View {
+    @ObservedObject private var controls = AgentBridgeControls.shared
+    @AppStorage(AgentBridgeService.disabledKey) private var disabled = false
+    @AppStorage(AgentBridgeService.errorKey) private var backgroundError = ""
+
+    var body: some View {
+        Text(controls.externalMessage.isEmpty ? status : controls.externalMessage).foregroundStyle(.secondary)
+        if !backgroundError.isEmpty { Text(backgroundError).foregroundStyle(.red) }
+        Group {
+            if !disabled && AgentBridgeService.shared.hasRegisteredService {
+                Button("Stop Hermes/OpenClaw") { Task { await controls.external(.stop) } }
+            }
+            if disabled || controls.admissionPaused {
+                Button("Resume Hermes/OpenClaw") { Task { await controls.external(.resume) } }
             }
         }
+        .disabled(controls.busy)
     }
-    private func resume() {
-        working = true
-        Task { @MainActor in
-            defer { working = false }
-            do {
-                try await AgentBridgeService.shared.ensureEnabled()
-                try await AgentBridgeService.shared.resume()
-                admissionPaused = false
-                message = "Background agents resumed."
-            } catch { message = explanation(error) }
-        }
-    }
-    private func explanation(_ error: any Error) -> String {
-        switch error as? AgentBridgeFailure {
-        case .busy: "Finish or Stop assigned persona work in PersonaStack. Retry Stop or Resume Background Agents. If an app update is staged, finish the update first."
-        case .localRuntimeActive: "Stop Agents on This Mac before replacing the background helper."
-        case .backgroundApprovalRequired: "Allow PersonaStack in General → Login Items & Extensions, then retry."
-        case .credentialUnavailable: Self.credentialRecoveryMessage
-        default: "Background agents are unavailable. Try Enable Background Agents again."
+
+    private var status: String {
+        if disabled { return "Background agents stopped. Native runtimes remain installed." }
+        switch AgentBridgeService.shared.status {
+        case .enabled: return "Background helper enabled."
+        case .requiresApproval: return "Allow PersonaStack in Login Items & Extensions."
+        default: return "Enable background agents in Settings."
         }
     }
 }

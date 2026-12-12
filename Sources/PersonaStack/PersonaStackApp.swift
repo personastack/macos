@@ -89,7 +89,7 @@ struct PersonaStackApp: App {
         .defaultSize(width: 1440, height: 960)
         .windowStyle(.titleBar)
         .commands {
-            DesktopServerSettingsCommands()
+            DesktopSettingsCommands()
             DesktopUpdateCommands()
             CommandGroup(replacing: .appTermination) {
                 Button("Close to Menu Bar") {
@@ -113,11 +113,11 @@ struct PersonaStackApp: App {
         }
         .menuBarExtraStyle(.menu)
 
-        Window("PersonaStack Servers", id: "desktop-server-settings") {
-            DesktopServerSettingsWindow()
+        Window("Settings", id: DesktopSettingsNavigation.windowID) {
+            DesktopSettingsWindow()
         }
-        .defaultSize(width: 600, height: 480)
-        .windowResizability(.contentSize)
+        .defaultSize(width: 820, height: 540)
+        .windowResizability(.contentMinSize)
     }
 }
 
@@ -171,13 +171,6 @@ final class MainWebViewHost {
         } else {
             openWindow()
         }
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    static func showServerSettingsWindow(openWindow: () -> Void) {
-        NSApp.setActivationPolicy(.regular)
-        NSApp.unhide(nil)
-        openWindow()
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -311,10 +304,11 @@ final class MainWebViewHost {
     }
 
     func openDesktopFlow(path: String, query: [String: String]) {
-        guard ["/user/desktop/harnesses", "/user/desktop/skills"].contains(path),
+        let agentPage = query.isEmpty && ["/user/kubernetes/clusters", "/user/personas"].contains(path)
+        guard agentPage || ["/user/desktop/harnesses", "/user/desktop/skills"].contains(path),
               var components = URLComponents(url: coordinator.appURL, resolvingAgainstBaseURL: false) else { return }
         components.path = path
-        components.queryItems = query.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
+        components.queryItems = query.isEmpty ? nil : query.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
         components.fragment = nil
         guard let url = components.url else { return }
         navigate(to: url)

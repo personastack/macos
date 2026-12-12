@@ -952,7 +952,7 @@ struct DesktopUpdateCommands: Commands {
     }
 }
 
-struct DesktopUpdatesMenuSection: View {
+struct DesktopUpdatesSettingsView: View {
     @ObservedObject private var updater: DesktopUpdater
 
     init(updater: DesktopUpdater = .shared) {
@@ -961,6 +961,7 @@ struct DesktopUpdatesMenuSection: View {
 
     var body: some View {
         Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Unknown")")
+        DesktopAutomaticUpdatesToggle(updater: updater)
         if let instruction = updater.applicationsInstallInstruction {
             Text(instruction).font(.caption)
         }
@@ -1043,8 +1044,8 @@ private struct DesktopUpdateStatusView: View {
     }
 }
 
-struct DesktopAutomaticUpdatesMenuItem: View {
-    @ObservedObject private var updater = DesktopUpdater.shared
+private struct DesktopAutomaticUpdatesToggle: View {
+    @ObservedObject var updater: DesktopUpdater
 
     var body: some View {
         Toggle("Automatically Install Updates", isOn: Binding(

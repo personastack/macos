@@ -6,6 +6,60 @@ import WebKit
 
 @MainActor
 struct MainWindowLifecycleTests {
+    @Test func settingsReusesItsOwnWindowAndLeavesMainPageAlone() {
+        let fixture = WindowFixture()
+        defer { fixture.dispose() }
+        fixture.attach()
+        let navigation = DesktopSettingsNavigation()
+        let settings = WindowFixture.makeWindow()
+        defer { settings.close() }
+        var opened = 0
+        navigation.reveal(nil) {
+            opened += 1
+            navigation.window = settings
+            settings.orderFront(nil)
+        }
+        #expect(navigation.selection == .general)
+        for section in DesktopSettingsSection.allCases {
+            navigation.reveal(section) { opened += 1 }
+            #expect(navigation.selection == section)
+        }
+        navigation.reveal(nil) { opened += 1 }
+        #expect(navigation.selection == .updates)
+        #expect(opened == 1)
+        #expect(fixture.host.mainWindow === fixture.window)
+        #expect(fixture.requests.isEmpty)
+        settings.close()
+        navigation.reveal(.servers) { opened += 1 }
+        #expect(opened == 2)
+        #expect(navigation.selection == .servers)
+    }
+
+    @Test func settingsRoutesUseSelectedOriginAndClearOldQueryAndFragment() {
+        let fixture = WindowFixture()
+        defer { fixture.dispose() }
+        fixture.attach()
+        for path in ["/user/desktop/skills", "/user/desktop/harnesses", "/user/kubernetes/clusters", "/user/personas"] {
+            let query: [String: String]
+            switch path {
+            case "/user/desktop/skills": query = ["direction": "download"]
+            case "/user/desktop/harnesses": query = ["harness": "codex", "mode": "remove"]
+            default: query = [:]
+            }
+            fixture.host.openDesktopFlow(path: path, query: query)
+        }
+        #expect(fixture.requests.map(\.absoluteString) == [
+            "https://example.invalid:8443/user/desktop/skills?direction=download",
+            "https://example.invalid:8443/user/desktop/harnesses?harness=codex&mode=remove",
+            "https://example.invalid:8443/user/kubernetes/clusters",
+            "https://example.invalid:8443/user/personas"
+        ])
+        fixture.host.openDesktopFlow(path: "/user/kubernetes/clusters", query: ["id": "other"])
+        fixture.host.openDesktopFlow(path: "/user/personas", query: ["action": "other"])
+        fixture.host.openDesktopFlow(path: "/admin", query: [:])
+        #expect(fixture.requests.count == 4)
+    }
+
     @Test func nativeWindowMenuReopenReattachesRetainedContentAndReturnsToPersonas() {
         let fixture = WindowFixture()
         defer { fixture.dispose() }
