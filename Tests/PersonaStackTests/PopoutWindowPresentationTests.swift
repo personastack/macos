@@ -29,7 +29,7 @@ struct PopoutWindowPresentationTests {
             let button = try #require(chat.window.standardWindowButton(type))
             #expect(titleRect.minX >= button.convert(button.bounds, to: nil).maxX)
         }
-        #expect(titleRect.maxX <= chat.presentation.pinButton.convert(chat.presentation.pinButton.bounds, to: nil).minX)
+        #expect(titleRect.maxX <= chat.presentation.collapseButton.convert(chat.presentation.collapseButton.bounds, to: nil).minX)
     }
 
     @MainActor @Test func longChatTitleClearsNativeControlsAtMinimumWidth() throws {
@@ -51,10 +51,44 @@ struct PopoutWindowPresentationTests {
                 let button = try #require(chat.window.standardWindowButton(type))
                 #expect(titleRect.minX >= button.convert(button.bounds, to: nil).maxX)
             }
-            #expect(titleRect.maxX <= chat.presentation.pinButton.convert(chat.presentation.pinButton.bounds, to: nil).minX)
+            #expect(titleRect.maxX <= chat.presentation.collapseButton.convert(chat.presentation.collapseButton.bounds, to: nil).minX)
+            #expect(chat.presentation.collapseButton.frame.maxX <= chat.presentation.pinButton.frame.minX)
+            #expect(chat.presentation.collapseButton.frame.size == NSSize(width: 24, height: 24))
             #expect(chat.presentation.pinButton.frame.size == NSSize(width: 24, height: 24))
             #expect(chat.presentation.resetButton.frame.size == NSSize(width: 24, height: 24))
         }
+    }
+
+    @MainActor @Test func collapseChatButtonRequiresHostedActionAndRespectsFullscreenAndDisposal() throws {
+        _ = NSApplication.shared
+        let preferences = PopoutTestPreferences()
+        let chat = PersonaChatWindow(url: URL(string: "https://example.invalid")!, loadPage: false,
+            defaults: preferences.defaults) {}
+        defer { chat.dispose() }
+        let chrome = try #require(chat.presentation)
+        let button = chrome.collapseButton
+        #expect(button.accessibilityLabel() == "Collapse Chat")
+        #expect(button.image != nil)
+        #expect(!button.isBordered)
+        #expect(button.window === chat.window)
+        var requested = 0
+        chrome.onCollapseChat = { requested += 1 }
+        chrome.willEnterFullscreen()
+        #expect(!button.isEnabled)
+        button.performClick(nil)
+        #expect(requested == 0)
+        chrome.fullscreenTransitionFailed()
+        #expect(button.isEnabled)
+        button.performClick(nil)
+        #expect(requested == 1)
+        #expect(!chat.webView.collapsed)
+        chat.apply(.collapse)
+        #expect(button.window == nil)
+        chat.webView(chat.webView, didCommit: nil)
+        #expect(!chat.webView.collapsed)
+        #expect(button.window === chat.window)
+        chat.dispose()
+        #expect(chrome.onCollapseChat == nil)
     }
 
     @MainActor @Test func stackTitlesClearWindowButtonsOnInitialLayoutAndResize() throws {

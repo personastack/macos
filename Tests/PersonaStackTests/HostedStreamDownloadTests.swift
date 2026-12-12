@@ -28,7 +28,9 @@ struct HostedStreamDownloadTests {
         let link = base.appendingPathComponent("user/stacks/assets/download").absoluteString
             + "?workspace_id=fixture&stack_id=fixture&asset_id=fixture&filename=\(filename)"
         #expect(await evaluate(stream.webView, "document.querySelector('#file').href='\(link)'; document.querySelector('#file').click(); true"))
-        try await waitFor { (try? Data(contentsOf: file)) == Data("private stack bytes\n".utf8) }
+        try await waitFor {
+            stream.downloads?.state.notice?.file == file && (try? Data(contentsOf: file)) == Data("private stack bytes\n".utf8)
+        }
         #expect(try String(contentsOf: file, encoding: .utf8) == "private stack bytes\n")
         for result in ["denied", "error", "redirect"] {
             #expect(await evaluate(stream.webView, "document.querySelector('#file').href='\(link)&result=\(result)'; document.querySelector('#file').click(); true"))

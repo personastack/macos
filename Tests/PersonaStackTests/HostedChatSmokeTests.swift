@@ -31,9 +31,14 @@ struct HostedChatSmokeTests {
         let chat = try #require(manager.chat(for: "persona-1"))
         try await waitFor { await self.evaluate(chat.webView, "!!document.querySelector('.persona-chat-dock-embedded-avatar')") }
         let expanded = chat.window.frame.size
+        var settings: URL?
+        manager.navigateMainWindow = { settings = $0 }
         _ = await evaluate(chat.webView, "document.querySelector('[data-chat-input]').value='unsent draft'; document.querySelector('.persona-chat-dock-embedded-avatar').click(); true")
+        try await waitFor { settings?.path == "/user/personas/persona-1" }
+        #expect(chat.window.frame.size == expanded)
+        chat.presentation.collapseButton.performClick(nil)
         try await waitFor { chat.window.frame.width == 72 }
-        try await waitFor { await self.evaluate(chat.webView, "document.body.classList.contains('is-collapsed')") }
+        try await waitFor { await self.evaluate(chat.webView, "document.body.classList.contains('is-collapsed') && document.activeElement.matches('.persona-chat-dock-embedded-avatar')") }
         _ = await evaluate(chat.webView, "document.querySelector('.persona-chat-dock-embedded-avatar').click(); true")
         try await waitFor { chat.window.frame.size == expanded }
         #expect(await evaluate(chat.webView, "document.querySelector('[data-chat-input]').value === 'unsent draft'"))

@@ -60,6 +60,8 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
     private static let pinIdentifier = NSToolbarItem.Identifier("popout.pin")
     let toolbar = NSToolbar(identifier: "PersonaStack.Popout")
     let pinButton: NSButton
+    let collapseButton = WindowChromeButton(frame: .zero)
+    var onCollapseChat: (() -> Void)?
     let resetButton = WindowChromeButton(frame: .zero)
     var onResetChat: (() -> Void)?
     private let pinAccessory = NSTitlebarAccessoryViewController()
@@ -131,6 +133,16 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
             ]
             NSLayoutConstraint.activate(pinAccessoryConstraints)
             if kind == .chat {
+                let collapseIcon = NSImage(systemSymbolName: "arrow.down.right.and.arrow.up.left", accessibilityDescription: nil)
+                collapseButton.image = collapseIcon?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular, scale: .medium))
+                collapseButton.imagePosition = .imageOnly
+                collapseButton.controlSize = .small
+                collapseButton.setAccessibilityLabel("Collapse Chat")
+                collapseButton.toolTip = "Collapse Chat"
+                collapseButton.target = self
+                collapseButton.action = #selector(collapseChat)
+                collapseButton.translatesAutoresizingMaskIntoConstraints = false
+                accessoryView.addSubview(collapseButton)
                 chatTitle.font = .titleBarFont(ofSize: 0)
                 chatTitle.textColor = WindowPresentation.headerForeground
                 chatTitle.lineBreakMode = .byTruncatingTail
@@ -140,8 +152,12 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
                 accessoryView.addSubview(chatTitle)
                 NSLayoutConstraint.activate([
                     chatTitle.leadingAnchor.constraint(equalTo: accessoryView.leadingAnchor, constant: 4),
-                    chatTitle.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor, constant: -8),
+                    chatTitle.trailingAnchor.constraint(equalTo: collapseButton.leadingAnchor, constant: -8),
                     chatTitle.centerYAnchor.constraint(equalTo: accessoryView.centerYAnchor),
+                    collapseButton.trailingAnchor.constraint(equalTo: pinButton.leadingAnchor, constant: -8),
+                    collapseButton.centerYAnchor.constraint(equalTo: accessoryView.centerYAnchor),
+                    collapseButton.widthAnchor.constraint(equalToConstant: 24),
+                    collapseButton.heightAnchor.constraint(equalToConstant: 24),
                 ])
             }
             pinAccessory.view = accessoryView
@@ -202,6 +218,11 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
         onResetChat?()
     }
 
+    @objc private func collapseChat() {
+        guard !invalidated, kind == .chat, !collapsed, canCollapse else { return }
+        onCollapseChat?()
+    }
+
     func updateTitle(_ title: String?) {
         guard !invalidated else { return }
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -252,14 +273,14 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
         }
     }
 
-    @objc func willEnterFullscreen() { recordGeometry(); fullscreenTransition = true; updatePinAvailability() }
-    @objc func willExitFullscreen() { fullscreenTransition = true; updatePinAvailability() }
-    @objc func didEnterFullscreen() { fullscreenTransition = false; updatePinAvailability() }
-    @objc func didExitFullscreen() { fullscreenTransition = false; updatePinAvailability() }
+    @objc func willEnterFullscreen() { recordGeometry(); fullscreenTransition = true; updateControlAvailability() }
+    @objc func willExitFullscreen() { fullscreenTransition = true; updateControlAvailability() }
+    @objc func didEnterFullscreen() { fullscreenTransition = false; updateControlAvailability() }
+    @objc func didExitFullscreen() { fullscreenTransition = false; updateControlAvailability() }
 
     func fullscreenTransitionFailed() {
         fullscreenTransition = false
-        updatePinAvailability()
+        updateControlAvailability()
         recordGeometry()
     }
 
@@ -267,6 +288,7 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
         guard !invalidated else { return }
         recordGeometry()
         invalidated = true
+        onCollapseChat = nil
         onResetChat = nil
         titleObservation = nil
         graphOverlay?.invalidate()
@@ -298,8 +320,9 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
         }
     }
 
-    private func updatePinAvailability() {
+    private func updateControlAvailability() {
         if kind == .stackGraph { pinButton.isEnabled = canCollapse }
+        if kind == .chat { collapseButton.isEnabled = canCollapse }
     }
 
     private func installGraphOverlay(webView: WKWebView) {

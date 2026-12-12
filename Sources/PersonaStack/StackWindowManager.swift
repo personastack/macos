@@ -79,7 +79,7 @@ final class StackWindowManager: NSObject, WKScriptMessageHandlerWithReply {
 }
 
 @MainActor
-final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
+final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
@@ -94,8 +94,7 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
     private let navigateMainWindow: (URL) -> Void
     private let openExternalURL: (URL) -> Void
     private var disposed = false
-    private let permitsFileDownloads: Bool
-    private let downloadDirectory: URL?
+    let downloads: PopoutDownloads?
 
     init(
         url: URL,
@@ -109,8 +108,6 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
         onClose: @escaping () -> Void
     ) {
         self.url = url
-        self.permitsFileDownloads = kind == .stackStream
-        self.downloadDirectory = downloadDirectory ?? FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         self.onClose = onClose
         self.navigateMainWindow = navigateMainWindow
         self.openExternalURL = openExternalURL
@@ -119,6 +116,7 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
         configuration.websiteDataStore = .default()
         configuration.applicationNameForUserAgent = "PersonaStackDesktop/1"
         webView = WKWebView(frame: .zero, configuration: configuration)
+        downloads = kind == .stackStream ? PopoutDownloads(webView: webView, appURL: url, directory: downloadDirectory) : nil
         let windowType: NSWindow.Type = kind == .stackGraph ? NativePopoutWindow.self : NSWindow.self
         window = windowType.init(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -165,6 +163,7 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
     func dispose() {
         guard !disposed else { return }
         disposed = true
+        downloads?.invalidate()
         presentation?.invalidate()
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -176,6 +175,7 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
     func windowWillClose(_ notification: Notification) {
         guard !disposed else { return }
         disposed = true
+        downloads?.invalidate()
         presentation?.invalidate()
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -198,10 +198,13 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
     }
 
     func responsePolicy(for response: URLResponse, mainFrame: Bool, canShowMIMEType: Bool) -> WKNavigationResponsePolicy {
-        if let destination = response.url,
-           permitsFileDownloads && NavigationPolicy.isStackAssetDownload(destination, appURL: url) {
-            return NavigationPolicy.permitsStackAssetDownload(response: response, originalURL: destination, appURL: url)
-                ? .download : .cancel
+        guard !disposed else { return .cancel }
+        if let downloads, let destination = response.url, NavigationPolicy.isStackAssetDownload(destination, appURL: url) {
+            guard NavigationPolicy.permitsStackAssetDownload(response: response, originalURL: destination, appURL: url) else {
+                downloads.state.failedNotice()
+                return .cancel
+            }
+            return .download
         }
         if mainFrame, let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             dispose()
@@ -218,7 +221,7 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
 
     func navigationPolicy(for destination: URL, userActivated: Bool, mainFrame: Bool, downloadRequested: Bool = false) -> WKNavigationActionPolicy {
         guard !disposed else { return .cancel }
-        if permitsFileDownloads && NavigationPolicy.isStackAssetDownload(destination, appURL: url),
+        if downloads != nil && NavigationPolicy.isStackAssetDownload(destination, appURL: url),
            NavigationPolicy.shouldDownload(destination, requested: downloadRequested, appURL: url) { return .download }
         if destination == url && mainFrame { return .allow }
         if userActivated {
@@ -234,18 +237,11 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, WKD
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = self
+        download.delegate = downloads
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-        download.delegate = self
-    }
-
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        guard !disposed,
-              NavigationPolicy.permitsStackAssetDownload(response: response, originalURL: download.originalRequest?.url, appURL: url),
-              let downloads = downloadDirectory else { return nil }
-        return DesktopDownloadDestination.choose(suggestedFilename: suggestedFilename, directory: downloads)
+        download.delegate = downloads
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { dispose() }

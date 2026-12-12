@@ -73,9 +73,10 @@ final class ChatWindowManager: NSObject, WKScriptMessageHandlerWithReply {
 }
 
 @MainActor
-final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
+final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate {
     let window: NSWindow
     let webView: ChatWebView
+    let downloads: PopoutDownloads
     private(set) var presentation: PopoutWindowPresentation!
     private let url: URL
     private let onClose: () -> Void
@@ -108,6 +109,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         config.websiteDataStore = .default()
         config.applicationNameForUserAgent = "PersonaStackDesktop/1"
         webView = ChatWebView(frame: .zero, configuration: config)
+        downloads = PopoutDownloads(webView: webView, appURL: url)
         window = NativePopoutWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 676),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
@@ -120,6 +122,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         webView.underPageBackgroundColor = .clear
         window.contentView = webView
         presentation = PopoutWindowPresentation(window: window, webView: webView, kind: .chat, defaults: defaults)
+        presentation.onCollapseChat = { [weak self] in self?.requestCollapse() }
         presentation.onResetChat = { [weak self] in
             guard let self, !self.disposed, !self.closePending else { return }
             self.webView.evaluateJavaScript("window.personastackResetChat?.()", completionHandler: nil)
@@ -142,6 +145,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         mediaPermission.cancel(owner: documentGeneration)
         webView.setMicrophoneCaptureState(.none)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: DesktopMediaCapturePermission.bridgeName, contentWorld: .page)
+        downloads.invalidate()
         presentation.invalidate()
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -231,11 +235,26 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         }
     }
 
+    private func requestCollapse() {
+        guard !disposed, !closePending, !collapsed, presentation.canCollapse else { return }
+        let owner = documentGeneration
+        // The page must have an avatar ready to restore the window before we shrink it.
+        webView.evaluateJavaScript("typeof window.personastackCollapseChat === 'function' && (window.personastackCollapseChat(), true)") { [weak self] result, _ in
+            guard let self, result as? Bool != true, !self.disposed, !self.closePending,
+                  owner == self.documentGeneration, self.window.attachedSheet == nil else { return }
+            let alert = NSAlert()
+            alert.messageText = "Collapse Chat is unavailable"
+            alert.informativeText = "Wait for chat to load and try again. If the problem continues, reopen chat or check that your PersonaStack server supports Collapse Chat."
+            alert.beginSheetModal(for: self.window, completionHandler: nil)
+        }
+    }
+
     private func resize(collapsed next: Bool) {
         guard next != collapsed, presentation.canCollapse else { return }
         let frame = window.frame
         if next { expandedSize = frame.size }
         collapsed = next
+        downloads.isCollapsed = next
         webView.collapsed = next
         // Fence all intermediate toolbar/style frame notifications before resizing.
         if next { presentation.setCollapsed(true) }
@@ -249,6 +268,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         var rect = NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height)
         rect = PopoutGeometryStore.clamp(rect, screens: NSScreen.screens.map(\.visibleFrame), minimum: window.minSize)
         window.setFrame(rect, display: true)
+        if next { window.makeFirstResponder(webView) }
         presentation.finishResize()
     }
 
@@ -256,14 +276,33 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
     func windowDidFailToExitFullScreen(_ window: NSWindow) { presentation.fullscreenTransitionFailed() }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let destination = action.request.url else { return .cancel }
-        if NavigationPolicy.shouldDownload(destination, requested: action.shouldPerformDownload, appURL: url) { return .download }
-        if destination == url && action.targetFrame?.isMainFrame == true { return .allow }
-        if action.navigationType == .linkActivated, NavigationPolicy.canOpenExternally(destination) {
-            NSWorkspace.shared.open(destination)
-        } else if action.targetFrame?.isMainFrame == true {
+        guard webView === self.webView, let destination = action.request.url else { return .cancel }
+        return navigationPolicy(for: destination, userActivated: action.navigationType == .linkActivated,
+                                mainFrame: action.targetFrame?.isMainFrame == true,
+                                sourceIsMainFrame: action.sourceFrame.isMainFrame,
+                                downloadRequested: action.shouldPerformDownload)
+    }
+
+    func navigationPolicy(for destination: URL, userActivated: Bool, mainFrame: Bool,
+                          sourceIsMainFrame: Bool = true, downloadRequested: Bool = false,
+                          openExternalURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }) -> WKNavigationActionPolicy {
+        guard !disposed else { return .cancel }
+        if NavigationPolicy.shouldDownload(destination, requested: downloadRequested, appURL: url) { return .download }
+        if destination == url && mainFrame { return .allow }
+        guard userActivated else {
             // Includes a session-expiry redirect. Never display a login page over a stale transcript.
-            dispose()
+            if mainFrame { dispose() }
+            return .cancel
+        }
+        // The chat header requests a new window, so the target frame can be nil.
+        if destination.path == "/user/stacks/settings", NavigationPolicy.keepsInApp(destination, appURL: url) {
+            guard sourceIsMainFrame,
+                  let items = URLComponents(url: destination, resolvingAgainstBaseURL: false)?.queryItems else { return .cancel }
+            let ids = items.filter { $0.name == "stack_id" }
+            guard ids.count == 1, let id = ids[0].value, StackWindowCommand.validStackID(id) else { return .cancel }
+            navigateMainWindow(destination)
+        } else if NavigationPolicy.canOpenExternally(destination) {
+            openExternalURL(destination)
         }
         return .cancel
     }
@@ -272,6 +311,11 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         guard webView === self.webView else { return }
         mediaPermission.cancel(owner: documentGeneration)
         documentGeneration = UUID()
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // A new document boots expanded and cannot restore the previous document's avatar.
+        if webView === self.webView && collapsed { apply(.expand) }
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { dispose() }
@@ -293,13 +337,8 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         WindowPresentation.presentUploadPanel(for: webView, parameters: parameters, completionHandler: completionHandler)
     }
 
-    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
-    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
-    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        guard NavigationPolicy.permitsStackAssetDownload(response: response, originalURL: download.originalRequest?.url, appURL: url),
-              let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return nil }
-        return DesktopDownloadDestination.choose(suggestedFilename: suggestedFilename, directory: downloads)
-    }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = downloads }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = downloads }
 }
 
 /// Public layer clipping avoids WebKit's private drawsBackground setting.
