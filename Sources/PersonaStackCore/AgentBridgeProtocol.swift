@@ -10,6 +10,8 @@ public enum AgentBridgeFailure: String, Error, Sendable {
     case runtimeConflict = "runtime_conflict"
     case runtimeOccupied = "runtime_occupied"
     case managedImagesUnavailable = "managed_images_unavailable"
+    case controllerUpdateRequired = "controller_update_required"
+    case helperUpdateRequired = "helper_update_required"
     case statusUnavailable = "status_unavailable"
     case attemptChanged = "attempt_changed"
     case localRuntimeActive = "local_runtime_active"

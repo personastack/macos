@@ -12,11 +12,13 @@ public struct LocalClusterInstallationKey {
     public func sign(_ data: Data) throws -> Data { try key.signature(for: data) }
 }
 
-public struct LocalClusterCredentialCustody: Codable, Sendable {
+public struct LocalClusterCredentialCustody: Codable, Equatable, Sendable {
     public let scope: LocalClusterScope
     public let clusterID: String
     public let manifest: String
+    public let clusterAgentImage: String? // Absent on credentials saved before image binding.
     public init(scope: LocalClusterScope, enrollment: LocalClusterEnrollment) {
         self.scope = scope; clusterID = enrollment.clusterID; manifest = enrollment.setupManifest
+        clusterAgentImage = enrollment.clusterAgentImage
     }
 }

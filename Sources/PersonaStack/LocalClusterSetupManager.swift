@@ -227,7 +227,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
             page.continuationCancelled = false
             try await enroll(page, view: view, cookies: cookies, owner: owner, localScope: localScope, scope: scope, document: document)
         case .start:
-            try await enable(page, scope: scope, document: document)
+            _ = try await enable(page, scope: scope, document: document)
             _ = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
             let snapshot = try await control("local_cluster_runtime_resume", scope: localScope)
             try snapshot.requireOwner(localScope); page.attempt = snapshot.attemptID
@@ -241,9 +241,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
     private func install(_ action: LocalClusterPageCommand.Action, page: Page, view: WKWebView, localScope: LocalClusterScope, scope: String, document: UUID) async throws {
         page.lifecycle.action = action == .repair ? .repairing : .none
         defer { if action == .repair { page.lifecycle.action = .none } }
-        try await enable(page, scope: scope, document: document)
-        let runtime = try await runtimeStatus()
-        try current(page, scope: scope, document: document)
+        let runtime = try await enable(page, scope: scope, document: document)
         if runtime.verifiedRemoved { page.lifecycle.action = .none; return }
         if action == .repair {
             guard !runtime.installerActive else { throw AgentBridgeFailure.busy }
@@ -335,22 +333,29 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
         }
         let observedBinding = observation.binding
         resolveCredentialRemediation(page, localScope: localScope, binding: observedBinding, owner: owner)
-        let (readiness, connectedCluster) = try self.readiness(owner: owner, runtime: observedRuntime, binding: observedBinding, apiFresh: apiFresh, helperSupported: helperSupported)
+        let connection = try readiness(owner: owner, localScope: localScope, runtime: observedRuntime, binding: observedBinding, apiFresh: apiFresh)
         var result: [String: Any] = ["ok": true, "scope": scope, "capability": ["version": "1", "supported": qualifiedRuntime],
                 "managed_mac_eligibility": eligibility.rawValue,
-                "helper_supported": helperSupported, "native_status": native, "api_readiness": readiness]
+                "helper_supported": helperSupported, "native_status": native, "api_readiness": connection.status]
         try projectLifecycle(page, localScope: localScope, owner: owner, runtime: observedRuntime, binding: observedBinding, apiFresh: apiFresh, scope: scope, document: document)
-        if page.remediation == .unsupportedBudget || page.remediation == .requirementsUnavailable || page.remediation == .requirementsTransportUnavailable { page.lifecycle.availableActions = [] }
-        if eligibility != .eligible || observedRuntime?.reason == .controllerImagePullFailed {
+        if let remediation = page.remediation, [.unsupportedBudget, .requirementsUnavailable, .requirementsTransportUnavailable].contains(remediation) {
+            page.lifecycle.availableActions = []
+        }
+        if eligibility != .eligible || observedRuntime?.controllerReady == nil || observedRuntime?.reason == .controllerImagePullFailed || connection.update {
             page.lifecycle.availableActions.removeAll { !["stop", "disconnect", "remove"].contains($0) }
         }
         result["lifecycle"] = page.lifecycle.pageValue
         if let remediation = page.remediation {
             result["native_status"] = remediation.nativeStatus
             result["api_readiness"] = "unknown"
+            return result
+        }
+        if connection.update {
+            result["native_status"] = ["state": "unavailable", "safe_reason": AgentBridgeFailure.controllerUpdateRequired.rawValue, "action": "retry"]
         } else if let failure = eligibility.failure, native["safe_reason"] == nil, observedRuntime?.installerActive != true {
             result["native_status"] = ["state": "unavailable", "safe_reason": failure.rawValue, "action": "retry"]
-        } else if let connectedCluster { result["cluster_id"] = connectedCluster }
+        }
+        if let connectedCluster = connection.cluster { result["cluster_id"] = connectedCluster }
         return result
     }
     private func observeRuntime(_ page: Page, localScope: LocalClusterScope, scope: String, document: UUID) async throws
@@ -369,7 +374,10 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
             let runtime = try await runtimeStatus()
             try current(page, scope: scope, document: document)
             observedRuntime = runtime; helperSupported = true
-            if runtime.reason == .controllerImagePullFailed {
+            if runtime.controllerReady == nil, !runtime.installerActive,
+               runtime.reason == nil || runtime.reason == .controllerImagePullFailed || runtime.verifiedRemoved {
+                native = ["state": "unavailable", "safe_reason": AgentBridgeFailure.helperUpdateRequired.rawValue, "action": "update_app"]
+            } else if runtime.reason == .controllerImagePullFailed {
                 // A failed pull describes the current controller, not a failed manifest submission.
                 native = ["state": "failed", "safe_reason": LocalClusterSnapshot.Reason.controllerImagePullFailed.rawValue, "action": "retry"]
             } else if let reason = runtime.reason {
@@ -408,15 +416,28 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
         page.remediation = nil; page.credentialRequirement = nil
         if page.lifecycle.failure == .custodyUnavailable { page.lifecycle.failure = nil }
     }
-    private func readiness(owner: LocalClusterAuthenticatedScope, runtime: LocalClusterRuntimeStatus?, binding: LocalClusterBindingStatus?, apiFresh: Bool, helperSupported: Bool) throws -> (String, String?) {
-        guard apiFresh, owner.managedMacEligibility == .eligible, runtime?.reason != .controllerImagePullFailed,
-              qualifiedRuntime, helperSupported, let key = try? installationKey(createIfMissing: false),
-              let applied = binding?.binding, applied.installationID == key.installationID,
-              let cluster = try owner.cluster(binding: applied) else { return ("unknown", nil) }
-        guard runtime?.isRunningReady == true, cluster.status == "active", cluster.agentConnected, cluster.capabilitiesReady == true else {
-            return ("waiting_on_cluster_to_connect", nil)
+    private func readiness(owner: LocalClusterAuthenticatedScope, localScope: LocalClusterScope, runtime: LocalClusterRuntimeStatus?,
+                           binding: LocalClusterBindingStatus?, apiFresh: Bool) throws -> (status: String, cluster: String?, update: Bool) {
+        guard apiFresh, qualifiedRuntime, owner.managedMacEligibility == .eligible, let selected = owner.clusterAgentImage,
+              let runtime, runtime.controllerReady != nil, let binding, !binding.removed, let key = try? installationKey(createIfMissing: false),
+              let cluster = try owner.ownedCluster(installationID: key.installationID) else { return ("unknown", nil, false) }
+        if let applied = binding.binding {
+            guard applied.installationID == key.installationID, try owner.cluster(binding: applied)?.clusterID == cluster.clusterID else {
+                return ("unknown", nil, false)
+            }
+        } else {
+            // Redeem can finish just before selection changes, leaving no applied binding yet.
+            guard let retained = try? readCustody(installationID: key.installationID),
+                  retained.scope.sameOwner(localScope), retained.clusterID == cluster.clusterID else { return ("unknown", nil, false) }
         }
-        return ("connected", cluster.clusterID)
+        if runtime.canUpdateController, cluster.status == "active",
+           runtime.controllerImage != selected || binding.binding == nil { return ("unknown", nil, true) }
+        guard binding.binding != nil, runtime.reason != .controllerImagePullFailed else { return ("unknown", nil, false) }
+        guard runtime.isRunningReady, runtime.controllerReady == true, runtime.controllerImage == selected,
+              cluster.status == "active", cluster.agentConnected, cluster.capabilitiesReady == true else {
+            return ("waiting_on_cluster_to_connect", nil, false)
+        }
+        return ("connected", cluster.clusterID, false)
     }
     private func unavailableState(_ page: Page, scope: String, updateRequired: Bool,
                                   eligibility: LocalClusterAuthenticatedScope.ManagedMacEligibility) -> [String: Any] {
@@ -481,52 +502,94 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
     private func enroll(_ page: Page, view: WKWebView, cookies: String, owner: LocalClusterAuthenticatedScope,
                         localScope: LocalClusterScope, scope: String, document: UUID, rotationApproved: Bool = false) async throws {
         try requireSignature()
-        guard let attempt = page.attempt else { throw AgentBridgeFailure.scopeChanged }
-        let prepared = try await control("local_cluster_status", scope: localScope, attempt: attempt)
-        try prepared.requireOwner(localScope, attempt: attempt)
-        let runtime = try await runtimeStatus()
-        guard runtime.isRunningReady else { throw AgentBridgeFailure.runtimeUnsupported }
+        let prior = page.attempt
+        let prepared = try await control("local_cluster_status", scope: localScope, attempt: prior)
+        try prepared.requireOwner(localScope, attempt: prior)
+        let runtime = try await compatibleRuntime()
+        guard runtime.canUpdateController else { throw AgentBridgeFailure.runtimeUnsupported }
         let key = try installationKey(createIfMissing: false)
-        let retainedBinding = try await bindingStatus(localScope)
-        try requireFreshIdentity(retainedBinding, key: key)
-        guard !retainedBinding.removed else { throw AgentBridgeFailure.runtimeConflict }
+        let local = try await bindingStatus(localScope)
+        try requireFreshIdentity(local, key: key)
+        guard !local.removed else { throw AgentBridgeFailure.runtimeConflict }
         let (_, freshOwner) = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
         try owner.requireSameOwner(freshOwner)
         let owned = try freshOwner.ownedCluster(installationID: key.installationID)
-        let custody: LocalClusterCredentialCustody
-        if let retained = try readCustody(installationID: key.installationID) {
+        if let binding = local.binding {
+            guard let owned, try freshOwner.cluster(binding: binding)?.clusterID == owned.clusterID else { throw AgentBridgeFailure.scopeChanged }
+        }
+        let retained = try readCustody(installationID: key.installationID)
+        if let retained {
             guard retained.scope.sameOwner(localScope), owned?.clusterID == retained.clusterID else { throw AgentBridgeFailure.scopeChanged }
+        }
+        let reuse = retained?.clusterAgentImage == freshOwner.clusterAgentImage
+        guard owned != nil || !page.uncertainEnrollment else { throw AgentBridgeFailure.enrollmentUncertain }
+        guard owned == nil || owned?.status == "active" else { throw AgentBridgeFailure.reconnectRequired }
+        let approvedRecovery = rotationApproved && retained == nil
+        if owned != nil, !reuse, !approvedRecovery, !confirmRotation() { throw AgentBridgeFailure.enrollmentUncertain }
+        let attempt = try await applicationAttempt(prepared, runtime: runtime, owner: freshOwner, owned: owned,
+            page: page, view: view, localScope: localScope, scope: scope, document: document)
+        let custody: LocalClusterCredentialCustody
+        if let retained, reuse {
             custody = retained
         } else {
-            guard owned != nil || !page.uncertainEnrollment else { throw AgentBridgeFailure.enrollmentUncertain }
-            if owned != nil, !rotationApproved, !confirmRotation() { throw AgentBridgeFailure.enrollmentUncertain }
-            guard prepared.state == .installed || prepared.state == .completed else { throw AgentBridgeFailure.busy }
-            let operation = owned == nil ? "create" : "rotate"
-            let integration = owned?.clusterID
-            let configVersion = owned?.configVersion
-            let csrf = try await csrfReader(view)
-            let name = owned?.name ?? Self.clusterName()
-            _ = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
-            try continuing(page, scope: scope, document: document)
-            let receipt = try await hosted.prepare(configuration: page.configuration, cookies: cookies, workspaceID: freshOwner.workspaceID, csrf: csrf,
-                publicKey: key.publicKey, documentID: localScope.documentID, name: name, operation: operation, integrationID: integration, configVersion: configVersion)
-            let proof = try receipt.proof(scope: localScope, publicKey: key.publicKey, installation: key.installationID, name: name, operation: operation, integrationID: integration, configVersion: configVersion)
-            let (currentCookies, currentOwner) = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
-            try owner.requireSameOwner(currentOwner)
-            try continuing(page, scope: scope, document: document)
-            let enrolled = try await redeem(receipt, page: page, cookies: currentCookies, csrf: csrf, signature: key.sign(proof))
+            let enrolled = try await requestEnrollment(page, view: view, cookies: cookies, owner: freshOwner, owned: owned, key: key,
+                localScope: localScope, scope: scope, document: document)
             custody = LocalClusterCredentialCustody(scope: localScope, enrollment: enrolled)
-            try storeCustody(custody, installationID: key.installationID)
+            try storeCustody(custody, installationID: key.installationID, replacing: retained)
             try current(page, scope: scope, document: document)
         }
-        _ = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
+        let target = try LocalClusterTargetBinding(integrationID: custody.clusterID, installationID: key.installationID)
+        try local.requireFreshTarget(target)
+        let (_, latest) = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
+        guard custody.clusterAgentImage == latest.clusterAgentImage else { throw AgentBridgeFailure.controllerUpdateRequired }
+        guard try latest.cluster(binding: target)?.status == "active" else { throw AgentBridgeFailure.scopeChanged }
         try continuing(page, scope: scope, document: document)
-        let targetBinding = try LocalClusterTargetBinding(integrationID: custody.clusterID, installationID: key.installationID)
-        try retainedBinding.requireFreshTarget(targetBinding)
-        let accepted = try await control("local_cluster_apply", scope: localScope, attempt: attempt, manifest: custody.manifest, binding: targetBinding)
+        let accepted = try await control("local_cluster_apply", scope: localScope, attempt: attempt, manifest: custody.manifest, binding: target)
         try await awaitLocalTask(accepted, operation: .apply, page: page, localScope: localScope, scope: scope, document: document)
         let (_, readback) = try await authorize(page, view: view, scope: scope, document: document)
         guard try readback.ownedCluster(installationID: key.installationID)?.clusterID == custody.clusterID else { throw AgentBridgeFailure.scopeChanged }
+    }
+    private func applicationAttempt(_ prepared: LocalClusterSnapshot, runtime: LocalClusterRuntimeStatus,
+                                    owner: LocalClusterAuthenticatedScope, owned: LocalClusterAuthenticatedScope.Cluster?,
+                                    page: Page, view: WKWebView, localScope: LocalClusterScope, scope: String, document: UUID) async throws -> UUID {
+        let update = owned != nil && runtime.controllerImage != owner.clusterAgentImage
+        guard runtime.reason == nil || update else { throw AgentBridgeFailure.runtimeUnsupported }
+        if prepared.state == .noTask || (prepared.operation == .apply && prepared.state == .completed) {
+            // A completed apply is idempotent. Resume verifies the existing VM and supplies a fresh attempt after a helper restart.
+            guard update, let owned, let installation = owned.management.installationID else { throw AgentBridgeFailure.scopeChanged }
+            let (_, latest) = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
+            guard latest.clusterAgentImage == owner.clusterAgentImage else { throw AgentBridgeFailure.controllerUpdateRequired }
+            guard let current = try latest.ownedCluster(installationID: installation), current.clusterID == owned.clusterID,
+                  current.status == "active", current.configVersion == owned.configVersion else { throw AgentBridgeFailure.scopeChanged }
+            try continuing(page, scope: scope, document: document)
+            let resumed = try await control("local_cluster_runtime_resume", scope: localScope)
+            try await awaitLocalTask(resumed, operation: .resume, page: page, localScope: localScope, scope: scope, document: document)
+            guard let attempt = resumed.attemptID else { throw AgentBridgeFailure.scopeChanged }
+            return attempt
+        }
+        guard let attempt = prepared.attemptID, prepared.state == .installed || prepared.state == .completed ||
+              (prepared.operation == .apply && prepared.state == .failed) else { throw AgentBridgeFailure.busy }
+        return attempt
+    }
+    private func requestEnrollment(_ page: Page, view: WKWebView, cookies: String, owner: LocalClusterAuthenticatedScope,
+                                   owned: LocalClusterAuthenticatedScope.Cluster?, key: LocalClusterInstallationKey,
+                                   localScope: LocalClusterScope, scope: String, document: UUID) async throws -> LocalClusterEnrollment {
+        let operation = owned == nil ? "create" : "rotate"
+        let integration = owned?.clusterID
+        let configVersion = owned?.configVersion
+        let csrf = try await csrfReader(view)
+        let name = owned?.name ?? Self.clusterName()
+        let (_, beforePrepare) = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
+        guard beforePrepare.clusterAgentImage == owner.clusterAgentImage else { throw AgentBridgeFailure.controllerUpdateRequired }
+        try continuing(page, scope: scope, document: document)
+        let receipt = try await hosted.prepare(configuration: page.configuration, cookies: cookies, workspaceID: owner.workspaceID, csrf: csrf,
+            publicKey: key.publicKey, documentID: localScope.documentID, name: name, operation: operation, integrationID: integration, configVersion: configVersion)
+        let proof = try receipt.proof(scope: localScope, publicKey: key.publicKey, installation: key.installationID, name: name, operation: operation, integrationID: integration, configVersion: configVersion)
+        let (currentCookies, currentOwner) = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
+        try owner.requireSameOwner(currentOwner)
+        guard currentOwner.clusterAgentImage == owner.clusterAgentImage else { throw AgentBridgeFailure.controllerUpdateRequired }
+        try continuing(page, scope: scope, document: document)
+        return try await redeem(receipt, page: page, cookies: currentCookies, csrf: csrf, signature: key.sign(proof))
     }
     private func redeem(_ receipt: LocalClusterSetupReceipt, page: Page, cookies: String, csrf: String, signature: Data) async throws -> LocalClusterEnrollment {
         // Lost responses may have issued credentials. Only a confirmed pre-issuance refusal
@@ -624,7 +687,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
     private func reconnect(_ page: Page, view: WKWebView, localScope: LocalClusterScope, scope: String, document: UUID) async throws {
         page.lifecycle.action = .reconnecting
         defer { page.lifecycle.action = .none }
-        try await enable(page, scope: scope, document: document)
+        _ = try await enable(page, scope: scope, document: document)
         let local = try await bindingStatus(localScope)
         guard let binding = local.binding, !local.removed else { page.lifecycle.failure = .bindingChanged; return }
         let key: LocalClusterInstallationKey
@@ -719,8 +782,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
         }
     }
     private func newSetup(_ page: Page, view: WKWebView, localScope: LocalClusterScope, scope: String, document: UUID) async throws {
-        try await enable(page, scope: scope, document: document)
-        let runtime = try await runtimeStatus()
+        let runtime = try await enable(page, scope: scope, document: document)
         guard runtime.verifiedRemoved else { page.lifecycle.failure = .newSetupUnconfirmed; return }
         guard confirmNewSetup() else { throw AgentBridgeFailure.busy }
         _ = try await authorize(page, view: view, scope: scope, document: document, requireEligible: true)
@@ -802,9 +864,9 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
             return try JSONDecoder().decode(LocalClusterCredentialCustody.self, from: data)
         } catch { throw LocalCredentialFailure.custody }
     }
-    private func storeCustody(_ custody: LocalClusterCredentialCustody, installationID: String) throws {
-        // A failed apply keeps custody. Never replace an existing native credential.
-        guard try readCustody(installationID: installationID) == nil else { throw LocalCredentialFailure.custody }
+    private func storeCustody(_ custody: LocalClusterCredentialCustody, installationID: String, replacing previous: LocalClusterCredentialCustody?) throws {
+        // Never overwrite custody changed while the user approved rotation or the request was in flight.
+        guard try readCustody(installationID: installationID) == previous else { throw LocalCredentialFailure.custody }
         do {
             try keychain.write(JSONEncoder().encode(custody), service: "ai.personastack.desktop.local-cluster-custody", account: installationID, interaction: .forbidden)
         } catch { throw LocalCredentialFailure.custody }
@@ -821,11 +883,19 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
     private func runtimeStatus() async throws -> LocalClusterRuntimeStatus {
         try await client.send(AgentBridgeRequest(operation: "local_cluster_runtime_status", payload: [:]), returning: LocalClusterRuntimeStatus.self)
     }
-    private func enable(_ page: Page, scope: String, document: UUID) async throws {
+    private func compatibleRuntime() async throws -> LocalClusterRuntimeStatus {
+        let runtime = try await runtimeStatus()
+        guard runtime.controllerReady != nil else { throw AgentBridgeFailure.helperUpdateRequired }
+        return runtime
+    }
+    private func enable(_ page: Page, scope: String, document: UUID) async throws -> LocalClusterRuntimeStatus {
         try prepareBackgroundEnable()
         try approveEnvironment(page.configuration)
         try await service.ensureLocalClusterEnabled()
         try current(page, scope: scope, document: document)
+        let runtime = try await compatibleRuntime()
+        try current(page, scope: scope, document: document)
+        return runtime
     }
     private func authorize(_ page: Page, view: WKWebView, scope: String, document: UUID, requireEligible: Bool = false) async throws -> (String, LocalClusterAuthenticatedScope) {
         try current(page, scope: scope, document: document)
@@ -958,9 +1028,9 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
     }
     private static func confirmCredentialRotation() -> Bool {
         let alert = NSAlert()
-        alert.messageText = "Reconnect this Mac's cluster?"
-        alert.informativeText = "PersonaStack could not retain the previous setup credential. Reconnecting replaces that credential for this Mac's existing cluster. Local files and cluster identity stay unchanged."
-        alert.addButton(withTitle: "Reconnect Cluster"); alert.addButton(withTitle: "Cancel")
+        alert.messageText = "Replace this Mac’s cluster credential?"
+        alert.informativeText = "PersonaStack needs a new credential to install the selected cluster agent on this Mac. This replaces the existing credential. Your cluster identity and local files stay unchanged."
+        alert.addButton(withTitle: "Replace Credential"); alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
     private func confirmStop() -> Bool {

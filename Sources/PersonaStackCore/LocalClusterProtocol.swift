@@ -101,10 +101,16 @@ public struct LocalClusterRuntimeStatus: Decodable, Sendable {
     public let kubernetesAvailable: Bool
     public let enabled: Bool
     public let installerActive: Bool
+    public let controllerImage: String?
+    public let controllerReady: Bool?
     public let reason: LocalClusterSnapshot.Reason?
     public let action: LocalClusterSnapshot.Action?
     public var isRunningReady: Bool {
-        installed && running && kubernetesAvailable && enabled && !installerActive && reason == nil
+        canUpdateController && reason == nil
+    }
+    public var canUpdateController: Bool {
+        installed && running && kubernetesAvailable && enabled && !installerActive &&
+            (reason == nil || reason == .controllerImagePullFailed)
     }
     public var verifiedRemoved: Bool {
         reason == .localDataRemoved && !installed && !running && !kubernetesAvailable && !enabled && !installerActive
@@ -118,7 +124,10 @@ public struct LocalClusterRuntimeStatus: Decodable, Sendable {
             throw AgentBridgeFailure.runtimeUnsupported
         }
     }
-    enum CodingKeys: String, CodingKey { case installed, running, kubernetesAvailable = "kubernetes_available", enabled, installerActive = "installer_active", reason = "safe_reason", action }
+    enum CodingKeys: String, CodingKey {
+        case installed, running, kubernetesAvailable = "kubernetes_available", enabled, installerActive = "installer_active", reason = "safe_reason", action
+        case controllerImage = "controller_image", controllerReady = "controller_ready"
+    }
 }
 
 public struct LocalClusterAuthenticatedScope: Decodable, Equatable, Sendable {
@@ -156,9 +165,11 @@ public struct LocalClusterAuthenticatedScope: Decodable, Equatable, Sendable {
     public let appOrigin: String
     public let clusters: [Cluster]
     public let managedMacEligibility: ManagedMacEligibility
+    public let clusterAgentImage: String?
     enum CodingKeys: String, CodingKey {
         case userID = "user_id", workspaceID = "workspace_id", appOrigin = "app_origin", clusters
         case managedMacEligibility = "managed_mac_eligibility"
+        case clusterAgentImage = "cluster_agent_image"
     }
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
@@ -167,7 +178,10 @@ public struct LocalClusterAuthenticatedScope: Decodable, Equatable, Sendable {
         appOrigin = try fields.decode(String.self, forKey: .appOrigin)
         clusters = try fields.decode([Cluster].self, forKey: .clusters)
         // An older or malformed eligibility result cannot grant setup or prevent cleanup.
-        managedMacEligibility = (try? fields.decode(ManagedMacEligibility.self, forKey: .managedMacEligibility)) ?? .unknown
+        let eligibility = (try? fields.decode(ManagedMacEligibility.self, forKey: .managedMacEligibility)) ?? .unknown
+        let image = try? fields.decode(String.self, forKey: .clusterAgentImage)
+        clusterAgentImage = image.flatMap { LocalClusterEnrollment.validImageReference($0) ? $0 : nil }
+        managedMacEligibility = eligibility == .eligible && clusterAgentImage == nil ? .unknown : eligibility
     }
     public func ownedCluster(installationID: String) throws -> Cluster? {
         let owned = clusters.filter { $0.management.kind == "macos_app" && $0.management.installationID == installationID }
@@ -235,5 +249,11 @@ public struct LocalClusterSetupReceipt: Decodable, Sendable {
 public struct LocalClusterEnrollment: Decodable, Sendable {
     public let clusterID: String
     public let setupManifest: String
-    enum CodingKeys: String, CodingKey { case clusterID = "cluster_id", setupManifest = "setup_manifest" }
+    public let clusterAgentImage: String
+    static func validImageReference(_ reference: String) -> Bool {
+        !reference.isEmpty && reference.utf8.allSatisfy { (33...126).contains($0) }
+    }
+    enum CodingKeys: String, CodingKey {
+        case clusterID = "cluster_id", setupManifest = "setup_manifest", clusterAgentImage = "cluster_agent_image"
+    }
 }

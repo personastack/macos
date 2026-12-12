@@ -11,7 +11,11 @@ require_marker() {
 }
 require_marker "$1" personastackLocalCluster
 require_marker "$1" managed_mac_eligibility
+require_marker "$1" cluster_agent_image
+require_marker "$1" controller_update_required
 require_marker "$1" controller_image_pull_failed
 require_marker "$2" local_cluster_control_version
 require_marker "$2" local_cluster_runtime_status
+require_marker "$2" 'json:"controller_image,omitempty"'
+require_marker "$2" 'json:"controller_ready"'
 require_marker "$2" controller_image_pull_failed

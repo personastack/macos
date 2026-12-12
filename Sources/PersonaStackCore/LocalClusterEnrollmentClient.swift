@@ -51,7 +51,9 @@ public struct LocalClusterEnrollmentClient: Sendable {
         let result: LocalClusterEnrollment = try await send(configuration: configuration, cookies: cookies,
             path: "user/kubernetes/clusters/desktop-setups/\(receipt.setupID)/redeem", method: "POST", workspaceID: receipt.workspaceID, csrf: csrf,
             body: JSONEncoder().encode(Body(document_id: receipt.documentID, installation_public_key: receipt.installationPublicKey, signature: signature.base64EncodedString())))
-        guard !result.clusterID.isEmpty, !result.setupManifest.isEmpty, result.setupManifest.utf8.count <= 192 * 1024 else { throw AgentBridgeFailure.invalidRequest }
+        guard !result.clusterID.isEmpty, !result.setupManifest.isEmpty, result.setupManifest.utf8.count <= 192 * 1024,
+              LocalClusterEnrollment.validImageReference(result.clusterAgentImage) else { throw AgentBridgeFailure.invalidRequest }
+        if let target = receipt.integrationID, result.clusterID != target { throw AgentBridgeFailure.scopeChanged }
         return result
     }
     public func stop(configuration: DesktopEnvironmentConfiguration, cookies: String, workspaceID: String, csrf: String,

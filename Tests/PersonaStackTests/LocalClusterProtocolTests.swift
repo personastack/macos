@@ -10,7 +10,7 @@ import Testing
         for action in LocalClusterPageCommand.Action.allCases {
             _ = try LocalClusterPageCommand.parse(["version": "1", "action": action.rawValue, "scope": "native-scope"])
         }
-        for extra in ["url", "manifest", "kubeconfig", "command", "path", "account_id", "workspace_id", "public_key", "sign_bytes", "attempt_id", "managed_mac_eligibility"] {
+        for extra in ["url", "manifest", "kubeconfig", "command", "path", "account_id", "workspace_id", "public_key", "sign_bytes", "attempt_id", "managed_mac_eligibility", "cluster_agent_image", "controller_image"] {
             #expect(throws: AgentBridgeFailure.invalidRequest) {
                 _ = try LocalClusterPageCommand.parse(["version": "1", "action": "install", "scope": "scope", extra: "untrusted"])
             }
@@ -29,6 +29,17 @@ import Testing
             let owner = try JSONDecoder().decode(LocalClusterAuthenticatedScope.self, from: JSONSerialization.data(withJSONObject: object))
             #expect(owner.userID == "user-a")
             #expect(owner.managedMacEligibility.failure == .statusUnavailable)
+        }
+    }
+
+    @Test func eligibleWithoutSelectedControllerCannotAuthorizeSetup() throws {
+        var object: [String: Any] = ["user_id": "user-a", "workspace_id": "ws-a", "app_origin": "https://app.example",
+                                    "clusters": [], "managed_mac_eligibility": "eligible"]
+        for invalid in [nil, "", " ", "controller:a\n"] as [String?] {
+            object["cluster_agent_image"] = invalid
+            let owner = try JSONDecoder().decode(LocalClusterAuthenticatedScope.self, from: JSONSerialization.data(withJSONObject: object))
+            #expect(owner.managedMacEligibility == .unknown)
+            #expect(owner.clusterAgentImage == nil)
         }
     }
 

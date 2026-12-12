@@ -56,7 +56,7 @@ private enum LocalClusterReadbackScopeChange: Sendable { case none, cookie, docu
     }
 }
 private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
-    enum EnrollmentScenario { case changeAfterPrepare, rejectRedeem, loseRedeemResponse }
+    enum EnrollmentScenario { case changeAfterPrepare, rejectRedeem, loseRedeemResponse, changeAfterRedeem, rotate }
     let fingerprint: String
     let failStop: Bool
     let failRetire: Bool
@@ -66,6 +66,8 @@ private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
     let events: LocalClusterLifecycleEvents
     private var enrollment: EnrollmentScenario?
     private var eligibility = "eligible"
+    private var selected = "controller:a"
+    func selectNewController() { selected = "controller:b"; enrollment = .rotate }
     private var workspaceID = "ws-a"
     private var capabilitiesReady = true
     func setEligibility(_ value: String) { eligibility = value }
@@ -105,16 +107,23 @@ private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
                 clusters.append(other)
             }
             return (try JSONSerialization.data(withJSONObject: ["user_id": "user-a", "workspace_id": workspaceID, "app_origin": "https://my.personastack.ai",
-                "managed_mac_eligibility": eligibility, "clusters": clusters]), 200)
+                "managed_mac_eligibility": eligibility, "cluster_agent_image": selected, "clusters": clusters]), 200)
         }
         #expect(request.httpMethod == "POST")
         #expect(request.value(forHTTPHeaderField: "X-PersonaStack-Workspace-ID") == "ws-a")
         let requestBody = try #require(request.httpBody)
         let body = try #require(try JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
         if path == "/user/kubernetes/clusters/desktop-setups" && enrollment != nil {
-            #expect(Set(body.keys) == ["installation_public_key", "document_id", "operation", "name"])
-            #expect(body["operation"] as? String == "create")
-            events.append("cloud-create-prepare")
+            if enrollment == .rotate {
+                #expect(body["operation"] as? String == "rotate")
+                #expect(body["integration_id"] as? String == "cluster-own")
+                #expect(body["expected_config_version"] as? Int64 == version)
+                events.append("cloud-rotate-prepare")
+            } else {
+                #expect(Set(body.keys) == ["installation_public_key", "document_id", "operation", "name"])
+                #expect(body["operation"] as? String == "create")
+                events.append("cloud-create-prepare")
+            }
             if enrollment == .changeAfterPrepare { eligibility = "images_unavailable" }
             var receipt = body
             receipt["setup_id"] = "setup-lost"
@@ -130,6 +139,14 @@ private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
                 events.append("cloud-redeem-refused")
                 eligibility = "images_unavailable"
                 return (Data(#"{"ok":false,"error":{"code":"managed_mac_images_unavailable"}}"#.utf8), 409)
+            }
+            if enrollment == .changeAfterRedeem || enrollment == .rotate {
+                let issued = selected
+                visible = true
+                if enrollment == .changeAfterRedeem { selectNewController() }
+                events.append("cloud-issued-" + issued)
+                return (try JSONSerialization.data(withJSONObject: ["cluster_id": "cluster-own", "setup_manifest": "manifest-" + issued,
+                    "cluster_agent_image": issued]), 200)
             }
             events.append("cloud-redeem-response-lost")
             visible = true // The API committed before the transport lost its response.
@@ -162,6 +179,10 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
     var blank = false
     var unbound = false
     private var pullFailure = false
+    private var controllerImage = "controller:a"
+    private var controllerReady: Bool? = true
+    func setControllerReady(_ ready: Bool?) { controllerReady = ready }
+    func failImagePull() { pullFailure = true }
     func recoverImagePull() { pullFailure = false }
     func useUnboundInstallation() { unbound = true }
     var running: Bool
@@ -184,6 +205,8 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
         case "status": result = ["connections": [], "local_cluster_control_version": 1]
         case "local_cluster_runtime_status":
             var value: [String: Any] = ["installed": !removed && !blank && !partial, "running": running, "kubernetes_available": running, "enabled": running, "installer_active": false]
+            if running && !unbound { value["controller_image"] = controllerImage }
+            if let controllerReady { value["controller_ready"] = running && !pullFailure && controllerReady }
             if removed { value["safe_reason"] = "local_data_removed"; value["action"] = "none" }
             if partial { value["safe_reason"] = "local_data_unavailable"; value["action"] = "details" }
             if running && pullFailure { value["safe_reason"] = "controller_image_pull_failed"; value["action"] = "retry" }
@@ -219,11 +242,13 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
             task = snapshot; result = ["local_cluster": snapshot]
         case "local_cluster_apply":
             #expect(payload["binding"] as? [String: String] == binding)
-            #expect(payload["manifest"] as? String == "native-only-fixture")
+            let manifest = try #require(payload["manifest"] as? String)
+            #expect(["native-only-fixture", "manifest-controller:b"].contains(manifest))
             let scope = try #require(payload["scope"] as? [String: Any])
             let attempt = try #require(payload["attempt_id"] as? String)
             events.append("local-apply")
-            pullFailure = true
+            pullFailure = manifest == "native-only-fixture"
+            if !pullFailure { controllerImage = "controller:b"; unbound = false }
             let snapshot: [String: Any] = ["attempt_id": attempt, "scope": scope, "state": "completed", "operation": "apply", "action": "none"]
             task = snapshot; result = ["local_cluster": snapshot]
         case "local_cluster_remove", "local_cluster_new_setup":
@@ -256,14 +281,20 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
         let http: LocalClusterLifecycleHTTP
         let control: LocalClusterLifecycleControl
     }
-    private func rig(removed: Bool = false, disabled: Bool = false, wrongRetainedKey: Bool = false, changeCookieOnThirdRead: Bool = false, partial: Bool = false, repairFails: Bool = false, startupFailure: Bool = false, failStop: Bool = false, failRetire: Bool = false, refuseWrites: Bool = false, readbackFailure: LocalClusterReadbackFailure? = nil, readbackScopeChange: LocalClusterReadbackScopeChange = .none, localStopFails: Bool = false, bindingChangesAfterReadbackFailure: Bool = false, destructiveConsent: Bool = true, missingCustody: Bool = false) throws -> Rig {
+    private func rig(removed: Bool = false, disabled: Bool = false, wrongRetainedKey: Bool = false, changeCookieOnThirdRead: Bool = false, partial: Bool = false, repairFails: Bool = false, startupFailure: Bool = false, failStop: Bool = false, failRetire: Bool = false, refuseWrites: Bool = false, readbackFailure: LocalClusterReadbackFailure? = nil, readbackScopeChange: LocalClusterReadbackScopeChange = .none, localStopFails: Bool = false, bindingChangesAfterReadbackFailure: Bool = false, destructiveConsent: Bool = true, missingCustody: Bool = false, legacyCustody: Bool = false, approveRotation: Bool = false) throws -> Rig {
         let key = try LocalClusterInstallationKey(rawRepresentation: Data(repeating: 7, count: 32))
         let retainedKey = wrongRetainedKey ? try LocalClusterInstallationKey(rawRepresentation: Data(repeating: 8, count: 32)) : key
         let events = LocalClusterLifecycleEvents()
-        let enrollment = try JSONDecoder().decode(LocalClusterEnrollment.self, from: Data(#"{"cluster_id":"cluster-own","setup_manifest":"native-only-fixture"}"#.utf8))
+        let enrollment = try JSONDecoder().decode(LocalClusterEnrollment.self, from: Data(#"{"cluster_id":"cluster-own","setup_manifest":"native-only-fixture","cluster_agent_image":"controller:a"}"#.utf8))
         let scope = LocalClusterScope(appOrigin: "https://my.personastack.ai", accountID: "user-a", workspaceID: "ws-a", documentID: UUID())
         let custody = LocalClusterCredentialCustody(scope: scope, enrollment: enrollment)
-        let keychain = LocalClusterLifecycleKeychain(key: retainedKey.rawRepresentation, custody: missingCustody ? Data() : try JSONEncoder().encode(custody), installationID: key.installationID, events: events, refuseWrites: refuseWrites)
+        var saved = try JSONEncoder().encode(custody)
+        if legacyCustody {
+            var value = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+            value.removeValue(forKey: "clusterAgentImage")
+            saved = try JSONSerialization.data(withJSONObject: value)
+        }
+        let keychain = LocalClusterLifecycleKeychain(key: retainedKey.rawRepresentation, custody: missingCustody ? Data() : saved, installationID: key.installationID, events: events, refuseWrites: refuseWrites)
         let control = LocalClusterLifecycleControl(fingerprint: key.installationID, removed: removed, disabled: disabled, partial: partial, repairFails: repairFails, localStopFails: localStopFails, bindingChangesAfterReadbackFailure: bindingChangesAfterReadbackFailure, events: events)
         let client = AgentBridgeControlClient(transport: control)
         let readbackFence = LocalClusterReadbackFence(readbackScopeChange)
@@ -279,7 +310,10 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
                 cookieReads += 1
                 return changeCookieOnThirdRead && cookieReads >= 3 ? "personastack_session=changed" : readbackFence.cookie
             },
-            csrfReader: { _ in "csrf-fixture" }, confirmRemove: { destructiveConsent }, confirmNewSetup: { destructiveConsent }, confirmRotation: { events.append("rotation-review-declined"); return false })
+            csrfReader: { _ in "csrf-fixture" }, confirmRemove: { destructiveConsent }, confirmNewSetup: { destructiveConsent }, confirmRotation: {
+                events.append(approveRotation ? "rotation-approved" : "rotation-review-declined")
+                return approveRotation
+            })
         let view = WKWebView(); manager.register(view, appURL: DesktopEnvironmentConfiguration.production.appURL)
         readbackFence.invalidate = { [weak manager, weak view] in
             guard let view else { return }; manager?.invalidate(view)
@@ -312,6 +346,85 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
         #expect((removed["lifecycle"] as? [String: Any])?["local"] as? String == "removed")
         #expect((removed["lifecycle"] as? [String: Any])?["available_actions"] as? [String] == [])
         #expect(rig.events.values == ["cloud-stop", "cloud-disabled", "local-stop", "cloud-retire", "local-remove"])
+    }
+
+    @Test func readinessRequiresLiveControllerProof() async throws {
+        let rig = try rig()
+        for ready in [nil, false] as [Bool?] {
+            await rig.control.setControllerReady(ready)
+            let blocked = try await run("state", rig)
+            #expect(blocked["api_readiness"] as? String != "connected")
+            #expect(blocked["cluster_id"] == nil)
+        }
+        await rig.control.setControllerReady(true)
+        let current = try await run("state", rig)
+        #expect(current["cluster_id"] as? String == "cluster-own")
+        #expect(rig.events.values.isEmpty)
+    }
+
+    @Test func olderV1HelperRequiresAnUpdateWhileCleanupRemainsAvailable() async throws {
+        let rig = try rig()
+        await rig.control.setControllerReady(nil)
+        let blocked = try await run("state", rig)
+        let native = try #require(blocked["native_status"] as? [String: Any])
+        #expect(native["safe_reason"] as? String == "helper_update_required")
+        #expect(native["action"] as? String == "update_app")
+        #expect(blocked["api_readiness"] as? String == "unknown")
+        #expect((blocked["lifecycle"] as? [String: Any])?["available_actions"] as? [String] == ["remove", "stop", "disconnect"])
+        for action in ["install", "continue", "repair", "reconnect", "start", "new_setup"] {
+            await #expect(throws: AgentBridgeFailure.helperUpdateRequired) { _ = try await run(action, rig) }
+        }
+        #expect(rig.events.values.isEmpty)
+        _ = try await run("disconnect", rig)
+        _ = try await run("remove", rig)
+        #expect(rig.events.values == ["cloud-stop", "cloud-disabled", "local-stop", "cloud-retire", "local-remove"])
+    }
+
+    @Test(arguments: [false, true])
+    func oldOrLegacyCredentialNeedsExplicitConsentWithNoMutationOnDecline(legacy: Bool) async throws {
+        let rig = try rig(legacyCustody: legacy)
+        await rig.http.selectNewController()
+        let blocked = try await run("state", rig)
+        #expect(blocked["cluster_id"] == nil)
+        #expect((blocked["native_status"] as? [String: Any])?["safe_reason"] as? String == "controller_update_required")
+        let raw = try JSONSerialization.data(withJSONObject: blocked)
+        #expect(!String(decoding: raw, as: UTF8.self).contains("controller:"))
+        #expect(rig.events.values.isEmpty)
+        await #expect(throws: AgentBridgeFailure.enrollmentUncertain) { _ = try await run("continue", rig) }
+        #expect(rig.events.values == ["rotation-review-declined"])
+    }
+
+    @Test(arguments: [false, true])
+    func staleControllerCanBeReplacedAfterHelperRestartEvenIfPullFailed(failed: Bool) async throws {
+        let rig = try rig(approveRotation: true)
+        await rig.http.selectNewController()
+        if failed { await rig.control.failImagePull() }
+        let blocked = try await run("state", rig)
+        #expect((blocked["native_status"] as? [String: Any])?["safe_reason"] as? String == "controller_update_required")
+        #expect(blocked["api_readiness"] as? String == "unknown")
+        #expect(rig.events.values.isEmpty)
+        let current = try await run("continue", rig)
+        #expect(current["cluster_id"] as? String == "cluster-own")
+        #expect(rig.events.values == ["rotation-approved", "local-resume", "cloud-rotate-prepare", "cloud-issued-controller:b", "key-write", "local-apply"])
+        let data = try #require(try rig.keychain.read(service: "ai.personastack.desktop.local-cluster-custody", account: rig.fingerprint, interaction: .forbidden))
+        let saved = try JSONDecoder().decode(LocalClusterCredentialCustody.self, from: data)
+        #expect(saved.clusterAgentImage == "controller:b")
+        #expect(saved.manifest == "manifest-controller:b")
+    }
+
+    @Test func changedEligibleSelectionAfterRedeemNeverAppliesOldManifest() async throws {
+        let rig = try rig(missingCustody: true, approveRotation: true)
+        await rig.http.simulateEnrollment(.changeAfterRedeem)
+        await rig.control.useUnboundInstallation()
+        _ = try await run("repair", rig)
+        await #expect(throws: AgentBridgeFailure.controllerUpdateRequired) { _ = try await run("continue", rig) }
+        let blocked = try await run("state", rig)
+        #expect((blocked["native_status"] as? [String: Any])?["safe_reason"] as? String == "controller_update_required")
+        #expect(blocked["cluster_id"] == nil)
+        #expect(rig.events.values == ["local-repair", "cloud-create-prepare", "cloud-issued-controller:a", "key-write"])
+        let recovered = try await run("continue", rig)
+        #expect(recovered["cluster_id"] as? String == "cluster-own")
+        #expect(rig.events.values.suffix(5) == ["rotation-approved", "cloud-rotate-prepare", "cloud-issued-controller:b", "key-write", "local-apply"])
     }
 
     @Test func ineligibleAfterPrepareNeverRedeemsCredentials() async throws {

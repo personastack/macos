@@ -50,8 +50,10 @@ print(os.environ['ARCHITECTURES'])
     def test_packaged_cluster_bridge_rejects_stale_app_or_helper(self):
         app, helper = self.root / "PersonaStack", self.root / "PersonaStackAgentBridge"
         markers = {
-            app: [b"personastackLocalCluster", b"managed_mac_eligibility", b"controller_image_pull_failed"],
-            helper: [b"local_cluster_control_version", b"local_cluster_runtime_status", b"controller_image_pull_failed"],
+            app: [b"personastackLocalCluster", b"managed_mac_eligibility", b"cluster_agent_image",
+                  b"controller_update_required", b"controller_image_pull_failed"],
+            helper: [b"local_cluster_control_version", b"local_cluster_runtime_status",
+                     b'json:"controller_image,omitempty"', b'json:"controller_ready"', b"controller_image_pull_failed"],
         }
         for binary, expected in markers.items():
             binary.write_bytes(b"\0".join(expected))

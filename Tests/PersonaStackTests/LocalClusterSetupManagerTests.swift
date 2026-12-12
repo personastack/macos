@@ -17,7 +17,8 @@ private actor LocalClusterPageHTTPFixture: LocalClusterHTTPTransport {
         calls += 1
         #expect(request.httpMethod == "GET")
         #expect(request.url?.path == "/user/kubernetes/clusters/native-scope")
-        var response: [String: Any] = ["user_id": "user-a", "workspace_id": "ws-a", "app_origin": "https://my.personastack.ai", "clusters": []]
+        var response: [String: Any] = ["user_id": "user-a", "workspace_id": "ws-a", "app_origin": "https://my.personastack.ai",
+            "cluster_agent_image": "controller:a", "clusters": []]
         response["managed_mac_eligibility"] = calls <= allowedReads ? "eligible" : eligibility
         return (try JSONSerialization.data(withJSONObject: response), 200)
     }
@@ -69,7 +70,7 @@ private actor LocalClusterInstalledControlFixture: AgentBridgeControlTransport {
         case "status": result = ["connections": [], "local_cluster_control_version": 1]
         case "local_cluster_binding": result = ["removed": false]
         case "local_cluster_runtime_status":
-            result = ["installed": true, "running": true, "kubernetes_available": true, "enabled": true, "installer_active": false]
+            result = ["installed": true, "running": true, "kubernetes_available": true, "enabled": true, "installer_active": false, "controller_ready": false]
         case "local_cluster_status":
             let payload = try #require(object["payload"] as? [String: Any])
             let scope = try #require(payload["scope"] as? [String: Any])
@@ -291,7 +292,7 @@ private actor LocalClusterFreshControl: AgentBridgeControlTransport {
         switch operation {
         case "status": result = ["connections": [], "local_cluster_control_version": 1]
         case "local_cluster_runtime_status":
-            var value: [String: Any] = ["installed": false, "running": false, "kubernetes_available": false, "enabled": false, "installer_active": task != nil]
+            var value: [String: Any] = ["installed": false, "running": false, "kubernetes_available": false, "enabled": false, "installer_active": task != nil, "controller_ready": false]
             if removed { value["safe_reason"] = "local_data_removed"; value["action"] = "none" }
             result = value
         case "local_cluster_binding": result = ["removed": removed]
@@ -518,7 +519,7 @@ private actor LocalClusterOccupiedControl: AgentBridgeControlTransport {
             result = ["local_cluster": ["state": "no_task", "action": "none"]]
         case "local_cluster_runtime_status":
             var value: [String: Any] = ["installed": !removed, "running": !removed,
-                "kubernetes_available": !removed, "enabled": !removed, "installer_active": false]
+                "kubernetes_available": !removed, "enabled": !removed, "installer_active": false, "controller_ready": false]
             if removed { value["safe_reason"] = "local_data_removed"; value["action"] = "none" }
             result = value
         case "local_cluster_binding":
