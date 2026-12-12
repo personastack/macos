@@ -2,7 +2,16 @@
 
 - Update PersonaStack for macOS before setting up or managing HermesAgent and OpenClaw connections with the updated web app. Keep existing personas and finish setup on the same profile.
 
+## Added
+
+- Collapse a chat to its avatar with **Collapse Chat**. Click the avatar to return to your draft.
+- Choose **View File** after a download in Chat or Stack Stream to find it in Finder.
+- Set up OpenCode v2, Gemini and Pi from **Harnesses** in the menu bar.
+
 ## Changed
+
+- Click a stack name in chat to open Stack Settings in the main PersonaStack window while keeping the chat open.
+- Turn **Launch at Login** on or off under **Settings** in the menu bar.
 
 - Set up HermesAgent and OpenClaw through Background Agents in the macOS app. Setup preserves the persona’s pause setting. Send test wake is a separate action.
 

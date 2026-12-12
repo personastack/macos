@@ -8,7 +8,10 @@ All rows here apply to the logged-in macOS client account in the selected enviro
 
 | Name | Consumer / purpose | Requiredness and unset behavior |
 | --- | --- | --- |
-| `HOME`, `PATH` | `Sources/PersonaStackCore/LocalSessionProbe.swift`: login-shell harness discovery. Go Hermes/OpenClaw discovery also uses account home and executable search. | Expected session inputs. Probe must resolve a valid executable, home and profile. Go OpenClaw resolver can fall back to OS home. Selected native account replaces child `HOME`; selected launch context replaces relevant `PATH`. |
+| `HOME`, `PATH` | `Sources/PersonaStackCore/LocalSessionProbe.swift` and `ManagedMCPCLI.swift`: login-shell harness discovery. Go Hermes/OpenClaw discovery also uses account home and executable search. | Expected session inputs. Probe must resolve a valid executable, home and profile. Go OpenClaw resolver can fall back to OS home. Selected native account replaces child `HOME`; selected launch context replaces relevant `PATH`. |
+| `XDG_CONFIG_HOME`, `OPENCODE_PROFILE` | OpenCode v2 setup passes the current login shell’s config root and profile selector to the CLI when set. | Optional. The selected executable’s `debug paths` supplies the configuration directory. |
+| `GEMINI_CLI_HOME` | Gemini MCP setup and interactive sign-in use the same home. | Optional. Defaults to the account home for `.gemini/settings.json`. |
+| `PI_CODING_AGENT_DIR` | Pi MCP setup uses the selected agent directory. | Optional. Defaults to `$HOME/.pi/agent` for `mcp.json`. |
 | `CODEX_HOME` | Local Session Codex profile. | Optional. Login-shell probe defaults to `$HOME/.codex`; selected profile replaces child value. |
 | `CLAUDE_CONFIG_DIR` | Local Session Claude profile. | Optional. Login-shell probe defaults to `$HOME/.claude`; selected profile replaces child value. |
 | `USER`, `LOGNAME` | `DesktopShellExecutor.swift` and native harness launchers: child account identity. `runtime/hermes.go` also uses `USER` for known Nix installation candidates. | Expected OS account inputs. Explicit native process identity overrides child values. Unset discovery omits the user-specific candidate. |
