@@ -14,6 +14,7 @@ test -d "$bundle/Contents/MacOS"
 test -x "$bundle/Contents/MacOS/PersonaStack"
 test -x "$bundle/Contents/MacOS/PersonaStackHarnessHook"
 test -x "$bundle/Contents/MacOS/PersonaStackAgentBridge"
+sh "$root_dir/scripts/verify-local-cluster-bridge.sh" "$bundle/Contents/MacOS/PersonaStack" "$bundle/Contents/MacOS/PersonaStackAgentBridge"
 agent_plist="$bundle/Contents/Library/LaunchAgents/ai.personastack.desktop.agent-bridge.plist"
 test "$(/usr/libexec/PlistBuddy -c 'Print :Label' "$agent_plist")" = 'ai.personastack.desktop.agent-bridge'
 test "$(/usr/libexec/PlistBuddy -c 'Print :BundleProgram' "$agent_plist")" = 'Contents/MacOS/PersonaStackAgentBridge'

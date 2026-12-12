@@ -50,6 +50,7 @@ private actor LocalClusterHTTPFixture: LocalClusterHTTPTransport {
             response: #"{"user_id":"user-a","workspace_id":"ws-a","app_origin":"https://app.example","clusters":[]}"#, status: 200)])
         let owner = try await LocalClusterEnrollmentClient(transport: fixture).scope(configuration: configuration, cookies: cookies)
         #expect(owner.userID == "user-a")
+        #expect(owner.managedMacEligibility == .unknown)
         #expect(await fixture.calls == 1)
     }
 
@@ -66,6 +67,27 @@ private actor LocalClusterHTTPFixture: LocalClusterHTTPTransport {
             _ = try await client.redeem(configuration: configuration, cookies: cookies, csrf: "csrf-fixture", receipt: receipt, signature: Data(repeating: 1, count: 64))
         }
         #expect(await fixture.calls == 2)
+    }
+
+    @Test func onlyMatchingSetupStatusAndErrorCodeConfirmImageRefusal() async throws {
+        let denied = #"{"ok":false,"error":{"code":"managed_mac_images_unavailable","message":"private details"}}"#
+        let unknown = #"{"ok":false,"error":{"code":"managed_mac_eligibility_unknown"}}"#
+        let invalid = #"{"ok":true,"error":{"code":"managed_mac_images_unavailable"}}"#
+        let cases: [(Int, String, AgentBridgeFailure)] = [
+            (409, denied, .managedImagesUnavailable), (503, unknown, .statusUnavailable),
+            (409, unknown, .serviceUnavailable), (503, denied, .serviceUnavailable),
+            (409, invalid, .serviceUnavailable), (403, denied, .scopeChanged)
+        ]
+        for (status, response, expected) in cases {
+            let fixture = LocalClusterHTTPFixture([.init(path: "/user/kubernetes/clusters/desktop-setups", method: "POST",
+                bodyFields: ["installation_public_key", "document_id", "operation", "name"], response: response, status: status)])
+            let client = LocalClusterEnrollmentClient(transport: fixture)
+            await #expect(throws: expected) {
+                _ = try await client.prepare(configuration: configuration, cookies: cookies, workspaceID: "ws-a", csrf: "csrf-fixture",
+                    publicKey: Data(repeating: 7, count: 32).base64EncodedString(), documentID: UUID().uuidString, name: "This Mac")
+            }
+            #expect(await fixture.calls == 1)
+        }
     }
 
     @Test func lifecycleRequestsUseExactBindingVersionAndNoCredentialMutation() async throws {

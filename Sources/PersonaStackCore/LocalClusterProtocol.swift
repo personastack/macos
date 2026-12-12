@@ -50,6 +50,7 @@ public struct LocalClusterSnapshot: Decodable, Sendable {
         case stopFailed = "stop_failed", stateChanged = "state_changed"
         case componentUnverified = "component_unverified", localDataUnavailable = "local_data_unavailable", statusUnavailable = "status_unavailable"
         case localDataRemoved = "local_data_removed", helperUpdateRequired = "helper_update_required"
+        case controllerImagePullFailed = "controller_image_pull_failed"
     }
     public struct Progress: Decodable, Sendable { public let stage: Stage; public let completedBytes: Int64; public let totalBytes: Int64
         enum CodingKeys: String, CodingKey { case stage, completedBytes = "completed_bytes", totalBytes = "total_bytes" }
@@ -121,6 +122,17 @@ public struct LocalClusterRuntimeStatus: Decodable, Sendable {
 }
 
 public struct LocalClusterAuthenticatedScope: Decodable, Equatable, Sendable {
+    public enum ManagedMacEligibility: String, Decodable, Sendable {
+        case eligible, imagesUnavailable = "images_unavailable", unknown
+
+        public var failure: AgentBridgeFailure? {
+            switch self {
+            case .eligible: nil
+            case .imagesUnavailable: .managedImagesUnavailable
+            case .unknown: .statusUnavailable
+            }
+        }
+    }
     public struct Cluster: Decodable, Equatable, Sendable {
         public struct Management: Decodable, Equatable, Sendable {
             public let kind: String
@@ -143,7 +155,20 @@ public struct LocalClusterAuthenticatedScope: Decodable, Equatable, Sendable {
     public let workspaceID: String
     public let appOrigin: String
     public let clusters: [Cluster]
-    enum CodingKeys: String, CodingKey { case userID = "user_id", workspaceID = "workspace_id", appOrigin = "app_origin", clusters }
+    public let managedMacEligibility: ManagedMacEligibility
+    enum CodingKeys: String, CodingKey {
+        case userID = "user_id", workspaceID = "workspace_id", appOrigin = "app_origin", clusters
+        case managedMacEligibility = "managed_mac_eligibility"
+    }
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        userID = try fields.decode(String.self, forKey: .userID)
+        workspaceID = try fields.decode(String.self, forKey: .workspaceID)
+        appOrigin = try fields.decode(String.self, forKey: .appOrigin)
+        clusters = try fields.decode([Cluster].self, forKey: .clusters)
+        // An older or malformed eligibility result cannot grant setup or prevent cleanup.
+        managedMacEligibility = (try? fields.decode(ManagedMacEligibility.self, forKey: .managedMacEligibility)) ?? .unknown
+    }
     public func ownedCluster(installationID: String) throws -> Cluster? {
         let owned = clusters.filter { $0.management.kind == "macos_app" && $0.management.installationID == installationID }
         guard owned.count <= 1 else { throw AgentBridgeFailure.scopeChanged }

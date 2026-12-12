@@ -47,6 +47,25 @@ print(os.environ['ARCHITECTURES'])
         return subprocess.run(["sh", str(SCRIPTS / name), *map(str, args)],
                               env=self.env, capture_output=True, text=True)
 
+    def test_packaged_cluster_bridge_rejects_stale_app_or_helper(self):
+        app, helper = self.root / "PersonaStack", self.root / "PersonaStackAgentBridge"
+        markers = {
+            app: [b"personastackLocalCluster", b"managed_mac_eligibility", b"controller_image_pull_failed"],
+            helper: [b"local_cluster_control_version", b"local_cluster_runtime_status", b"controller_image_pull_failed"],
+        }
+        for binary, expected in markers.items():
+            binary.write_bytes(b"\0".join(expected))
+        result = self.run_script("verify-local-cluster-bridge.sh", app, helper)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for binary, expected in markers.items():
+            for missing in expected:
+                with self.subTest(binary=binary.name, missing=missing):
+                    binary.write_bytes(b"\0".join(marker for marker in expected if marker != missing))
+                    result = self.run_script("verify-local-cluster-bridge.sh", app, helper)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(missing.decode(), result.stderr)
+            binary.write_bytes(b"\0".join(expected))
+
     def test_helper_build_targets_only_darwin_arm64_with_offline_modules(self):
         self.shim("xcrun", """import sys
 assert sys.argv[1:] == ['--sdk', 'macosx', '--show-sdk-path']

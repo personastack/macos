@@ -7,11 +7,19 @@ import WebKit
 
 private actor LocalClusterPageHTTPFixture: LocalClusterHTTPTransport {
     private(set) var calls = 0
+    let eligibility: String?
+    let allowedReads: Int
+    init(eligibility: String? = "eligible", allowedReads: Int = 0) {
+        self.eligibility = eligibility
+        self.allowedReads = allowedReads
+    }
     func request(_ request: URLRequest) async throws -> (Data, Int) {
         calls += 1
         #expect(request.httpMethod == "GET")
         #expect(request.url?.path == "/user/kubernetes/clusters/native-scope")
-        return (Data(#"{"user_id":"user-a","workspace_id":"ws-a","app_origin":"https://my.personastack.ai","clusters":[]}"#.utf8), 200)
+        var response: [String: Any] = ["user_id": "user-a", "workspace_id": "ws-a", "app_origin": "https://my.personastack.ai", "clusters": []]
+        response["managed_mac_eligibility"] = calls <= allowedReads ? "eligible" : eligibility
+        return (try JSONSerialization.data(withJSONObject: response), 200)
     }
 }
 private actor LocalClusterPageControlFixture: AgentBridgeControlTransport {
@@ -363,9 +371,9 @@ private actor LocalClusterFreshControl: AgentBridgeControlTransport {
         try AgentBridgeLocalClusterRequirements(cpus: 6, memoryBytes: 3_221_225_472, diskBytes: 12_884_901_888,
             initialDownloadBytes: 12_345, minimumHostMemoryBytes: 6_442_450_944)
     }
-    private func rig(requirements: AgentBridgeLocalClusterRequirements?, consent: Bool, readerFailure: AgentBridgeFailure? = nil, memory: UInt64 = UInt64.max, cpus: Int = 128, changeCookie: Bool = false) throws -> Rig {
+    private func rig(requirements: AgentBridgeLocalClusterRequirements?, consent: Bool, readerFailure: AgentBridgeFailure? = nil, memory: UInt64 = UInt64.max, cpus: Int = 128, changeCookie: Bool = false, http: LocalClusterPageHTTPFixture = LocalClusterPageHTTPFixture()) throws -> Rig {
         let observation = Observation(); observation.failure = readerFailure
-        let http = LocalClusterPageHTTPFixture(), control = LocalClusterFreshControl(removed: false)
+        let control = LocalClusterFreshControl(removed: false)
         let registration = LocalClusterFreshRegistration(); registration.status = .enabled
         let keychain = LocalClusterFreshKeychain()
         let client = AgentBridgeControlClient(transport: control)
@@ -384,6 +392,31 @@ private actor LocalClusterFreshControl: AgentBridgeControlTransport {
         let first = try await rig.manager.apply(LocalClusterPageCommand.parse(["version": "1", "action": "state", "scope": ""]), view: rig.view)
         let scope = try #require(first["scope"] as? String)
         return try await rig.manager.apply(LocalClusterPageCommand.parse(["version": "1", "action": "install", "scope": scope]), view: rig.view)
+    }
+    @Test(arguments: [nil, "invalid", "unknown", "images_unavailable"] as [String?])
+    func initialEligibilityRequiredBeforeSetupEffects(eligibility: String?) async throws {
+        let rig = try rig(requirements: requirements(), consent: true, http: LocalClusterPageHTTPFixture(eligibility: eligibility))
+        let state = try await rig.manager.apply(LocalClusterPageCommand.parse(["version": "1", "action": "state", "scope": ""]), view: rig.view)
+        let expected: AgentBridgeFailure = eligibility == "images_unavailable" ? .managedImagesUnavailable : .statusUnavailable
+        #expect(state["managed_mac_eligibility"] as? String == (eligibility == "images_unavailable" ? "images_unavailable" : "unknown"))
+        #expect((state["native_status"] as? [String: Any])?["safe_reason"] as? String == expected.rawValue)
+        #expect((state["lifecycle"] as? [String: Any])?["available_actions"] as? [String] == [])
+        let scope = try #require(state["scope"] as? String)
+        let operations = await rig.control.operations
+        await #expect(throws: expected) {
+            _ = try await rig.manager.apply(LocalClusterPageCommand.parse(["version": "1", "action": "install", "scope": scope]), view: rig.view)
+        }
+        #expect(rig.observation.shown.isEmpty)
+        #expect(rig.keychain.writeCount == 0)
+        #expect(await rig.control.operations == operations)
+    }
+    @Test func eligibilityLostDuringConsentPreventsKeyAndDownload() async throws {
+        let http = LocalClusterPageHTTPFixture(eligibility: "images_unavailable", allowedReads: 2)
+        let rig = try rig(requirements: requirements(), consent: true, http: http)
+        await #expect(throws: AgentBridgeFailure.managedImagesUnavailable) { _ = try await install(rig) }
+        #expect(rig.observation.shown.count == 1)
+        #expect(rig.keychain.writeCount == 0)
+        #expect(await rig.control.operations.contains("local_cluster_start") == false)
     }
     @Test func cancelledConsentHasNoKeyVMOrCloudEnrollmentEffects() async throws {
         let budget = try requirements(), rig = try rig(requirements: requirements(), consent: false)

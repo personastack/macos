@@ -77,6 +77,20 @@ public struct LocalClusterEnrollmentClient: Sendable {
         return result
     }
     private struct LifecycleBody: Encodable { let expected_config_version: Int64; let status: String? }
+    private struct SetupRejection: Decodable {
+        struct Detail: Decodable { let code: String }
+        let ok: Bool
+        let error: Detail
+
+        func failure(status: Int) -> AgentBridgeFailure? {
+            guard !ok else { return nil }
+            switch (status, error.code) {
+            case (409, "managed_mac_images_unavailable"): return .managedImagesUnavailable
+            case (503, "managed_mac_eligibility_unknown"): return .statusUnavailable
+            default: return nil
+            }
+        }
+    }
     private func lifecycle<T: Decodable>(configuration: DesktopEnvironmentConfiguration, cookies: String, workspaceID: String, csrf: String,
                                           binding: LocalClusterTargetBinding, version: Int64, operation: String, status: String? = nil) async throws -> T {
         try binding.requireValid()
@@ -103,7 +117,11 @@ public struct LocalClusterEnrollmentClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let (data, status) = try await transport.request(request)
-        guard data.count <= AgentBridgeRequest.maximumBytes, [200, 201].contains(status) else {
+        guard data.count <= AgentBridgeRequest.maximumBytes else { throw AgentBridgeFailure.serviceUnavailable }
+        guard [200, 201].contains(status) else {
+            if T.self == LocalClusterSetupReceipt.self || T.self == LocalClusterEnrollment.self,
+               let rejection = try? JSONDecoder().decode(SetupRejection.self, from: data),
+               let failure = rejection.failure(status: status) { throw failure }
             throw [401, 403].contains(status) ? AgentBridgeFailure.scopeChanged : AgentBridgeFailure.serviceUnavailable
         }
         return try JSONDecoder().decode(T.self, from: data)

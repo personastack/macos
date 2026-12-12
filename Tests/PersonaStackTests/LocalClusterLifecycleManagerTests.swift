@@ -56,6 +56,7 @@ private enum LocalClusterReadbackScopeChange: Sendable { case none, cookie, docu
     }
 }
 private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
+    enum EnrollmentScenario { case changeAfterPrepare, rejectRedeem, loseRedeemResponse }
     let fingerprint: String
     let failStop: Bool
     let failRetire: Bool
@@ -63,10 +64,16 @@ private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
     let readbackFailure: LocalClusterReadbackFailure?
     let readbackFence: LocalClusterReadbackFence
     let events: LocalClusterLifecycleEvents
-    var losesRedeemResponse = false
+    private var enrollment: EnrollmentScenario?
+    private var eligibility = "eligible"
+    private var workspaceID = "ws-a"
+    private var capabilitiesReady = true
+    func setEligibility(_ value: String) { eligibility = value }
+    func setCapabilitiesReady(_ value: Bool) { capabilitiesReady = value }
+    func switchWorkspace() { workspaceID = "ws-b" }
+    func simulateEnrollment(_ scenario: EnrollmentScenario) { enrollment = scenario; visible = false }
     private(set) var scopeReads = 0
     private(set) var canonicalTargetReadbacks = 0
-    func loseSuccessfulRedeemResponse() { losesRedeemResponse = true; visible = false }
     var status = "active"
     var version: Int64 = 7
     var visible = true
@@ -81,7 +88,7 @@ private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
         if path == "/user/kubernetes/clusters/native-scope" {
             #expect(request.httpMethod == "GET")
             scopeReads += 1
-            if losesRedeemResponse && visible { canonicalTargetReadbacks += 1 }
+            if enrollment == .loseRedeemResponse && visible { canonicalTargetReadbacks += 1 }
             if status == "disabled", let readbackFailure {
                 events.append("cloud-readback-unavailable")
                 await readbackFence.readbackFailed()
@@ -89,7 +96,7 @@ private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
                 return (Data("{}".utf8), 503)
             }
             let cluster: [String: Any] = ["cluster_id": "cluster-own", "name": "This Mac", "management": ["kind": "macos_app", "installation_id": fingerprint],
-                "status": status, "config_version": version, "connection_state": "connected", "agent_connected": status == "active", "agent_capabilities_ready": true]
+                "status": status, "config_version": version, "connection_state": "connected", "agent_connected": status == "active", "agent_capabilities_ready": capabilitiesReady]
             var clusters = visible ? [cluster] : []
             if let extraFingerprint {
                 var other = cluster
@@ -97,16 +104,18 @@ private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
                 other["management"] = ["kind": "macos_app", "installation_id": extraFingerprint]
                 clusters.append(other)
             }
-            return (try JSONSerialization.data(withJSONObject: ["user_id": "user-a", "workspace_id": "ws-a", "app_origin": "https://my.personastack.ai", "clusters": clusters]), 200)
+            return (try JSONSerialization.data(withJSONObject: ["user_id": "user-a", "workspace_id": workspaceID, "app_origin": "https://my.personastack.ai",
+                "managed_mac_eligibility": eligibility, "clusters": clusters]), 200)
         }
         #expect(request.httpMethod == "POST")
         #expect(request.value(forHTTPHeaderField: "X-PersonaStack-Workspace-ID") == "ws-a")
         let requestBody = try #require(request.httpBody)
         let body = try #require(try JSONSerialization.jsonObject(with: requestBody) as? [String: Any])
-        if path == "/user/kubernetes/clusters/desktop-setups" && losesRedeemResponse {
+        if path == "/user/kubernetes/clusters/desktop-setups" && enrollment != nil {
             #expect(Set(body.keys) == ["installation_public_key", "document_id", "operation", "name"])
             #expect(body["operation"] as? String == "create")
             events.append("cloud-create-prepare")
+            if enrollment == .changeAfterPrepare { eligibility = "images_unavailable" }
             var receipt = body
             receipt["setup_id"] = "setup-lost"
             receipt["expires_at"] = ISO8601DateFormatter().string(from: Date().addingTimeInterval(120))
@@ -114,9 +123,14 @@ private actor LocalClusterLifecycleHTTP: LocalClusterHTTPTransport {
             receipt["app_origin"] = "https://my.personastack.ai"; receipt["installation_id"] = fingerprint
             return (try JSONSerialization.data(withJSONObject: receipt), 200)
         }
-        if path == "/user/kubernetes/clusters/desktop-setups/setup-lost/redeem" && losesRedeemResponse {
+        if path == "/user/kubernetes/clusters/desktop-setups/setup-lost/redeem" && enrollment != nil {
             #expect(Set(body.keys) == ["installation_public_key", "document_id", "signature"])
             #expect(Data(base64Encoded: try #require(body["signature"] as? String))?.count == 64)
+            if enrollment == .rejectRedeem {
+                events.append("cloud-redeem-refused")
+                eligibility = "images_unavailable"
+                return (Data(#"{"ok":false,"error":{"code":"managed_mac_images_unavailable"}}"#.utf8), 409)
+            }
             events.append("cloud-redeem-response-lost")
             visible = true // The API committed before the transport lost its response.
             throw URLError(.networkConnectionLost)
@@ -147,6 +161,8 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
     var removed: Bool
     var blank = false
     var unbound = false
+    private var pullFailure = false
+    func recoverImagePull() { pullFailure = false }
     func useUnboundInstallation() { unbound = true }
     var running: Bool
     var partial: Bool
@@ -170,6 +186,7 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
             var value: [String: Any] = ["installed": !removed && !blank && !partial, "running": running, "kubernetes_available": running, "enabled": running, "installer_active": false]
             if removed { value["safe_reason"] = "local_data_removed"; value["action"] = "none" }
             if partial { value["safe_reason"] = "local_data_unavailable"; value["action"] = "details" }
+            if running && pullFailure { value["safe_reason"] = "controller_image_pull_failed"; value["action"] = "retry" }
             result = value
         case "local_cluster_binding":
             var value: [String: Any] = ["removed": removed]
@@ -199,6 +216,15 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
             if repairFails { throw AgentBridgeFailure.serviceUnavailable }
             let scope = try #require(payload["scope"] as? [String: Any])
             let snapshot: [String: Any] = ["attempt_id": "22222222-2222-4222-8222-222222222222", "scope": scope, "state": "installed", "operation": "install", "action": "none"]
+            task = snapshot; result = ["local_cluster": snapshot]
+        case "local_cluster_apply":
+            #expect(payload["binding"] as? [String: String] == binding)
+            #expect(payload["manifest"] as? String == "native-only-fixture")
+            let scope = try #require(payload["scope"] as? [String: Any])
+            let attempt = try #require(payload["attempt_id"] as? String)
+            events.append("local-apply")
+            pullFailure = true
+            let snapshot: [String: Any] = ["attempt_id": attempt, "scope": scope, "state": "completed", "operation": "apply", "action": "none"]
             task = snapshot; result = ["local_cluster": snapshot]
         case "local_cluster_remove", "local_cluster_new_setup":
             let selected = try #require(payload["binding"] as? [String: String])
@@ -265,9 +291,86 @@ private actor LocalClusterLifecycleControl: AgentBridgeControlTransport {
         let scope = try #require(initial["scope"] as? String)
         return try await rig.manager.apply(LocalClusterPageCommand.parse(["version": "1", "action": action, "scope": scope]), view: rig.view)
     }
+    @Test(arguments: ["unknown", "images_unavailable"])
+    func deniedImagesSuppressReadyButKeepShutdownAndRemoval(eligibility: String) async throws {
+        let rig = try rig()
+        let ready = try await run("state", rig)
+        #expect(ready["cluster_id"] as? String == "cluster-own")
+        await rig.http.setEligibility(eligibility)
+        let blocked = try await run("state", rig)
+        #expect(blocked["managed_mac_eligibility"] as? String == eligibility)
+        #expect(blocked["api_readiness"] as? String == "unknown")
+        #expect(blocked["cluster_id"] == nil)
+        #expect((blocked["lifecycle"] as? [String: Any])?["available_actions"] as? [String] == ["remove", "stop", "disconnect"])
+        let expected: AgentBridgeFailure = eligibility == "unknown" ? .statusUnavailable : .managedImagesUnavailable
+        for action in ["repair", "start", "reconnect", "new_setup", "continue"] {
+            await #expect(throws: expected) { _ = try await run(action, rig) }
+        }
+        #expect(rig.events.values.isEmpty)
+        _ = try await run("disconnect", rig)
+        let removed = try await run("remove", rig)
+        #expect((removed["lifecycle"] as? [String: Any])?["local"] as? String == "removed")
+        #expect((removed["lifecycle"] as? [String: Any])?["available_actions"] as? [String] == [])
+        #expect(rig.events.values == ["cloud-stop", "cloud-disabled", "local-stop", "cloud-retire", "local-remove"])
+    }
+
+    @Test func ineligibleAfterPrepareNeverRedeemsCredentials() async throws {
+        let rig = try rig(missingCustody: true)
+        await rig.http.simulateEnrollment(.changeAfterPrepare)
+        await rig.control.useUnboundInstallation()
+        _ = try await run("repair", rig)
+        await #expect(throws: AgentBridgeFailure.managedImagesUnavailable) { _ = try await run("continue", rig) }
+        let refreshed = try await run("state", rig)
+        #expect(refreshed["managed_mac_eligibility"] as? String == "images_unavailable")
+        #expect(refreshed["cluster_id"] == nil)
+        #expect(rig.events.values == ["local-repair", "cloud-create-prepare"])
+    }
+
+    @Test func explicitImageRefusalAllowsUserRetryAfterRecoveryWithoutAutomaticReplay() async throws {
+        let rig = try rig(missingCustody: true)
+        await rig.http.simulateEnrollment(.rejectRedeem)
+        await rig.control.useUnboundInstallation()
+        _ = try await run("repair", rig)
+        await #expect(throws: AgentBridgeFailure.managedImagesUnavailable) { _ = try await run("continue", rig) }
+        await rig.http.setEligibility("eligible")
+        let recovered = try await run("state", rig)
+        #expect(recovered["cluster_id"] == nil)
+        #expect(rig.events.values == ["local-repair", "cloud-create-prepare", "cloud-redeem-refused"])
+        await rig.http.simulateEnrollment(.changeAfterPrepare)
+        await #expect(throws: AgentBridgeFailure.managedImagesUnavailable) { _ = try await run("continue", rig) }
+        #expect(rig.events.values == ["local-repair", "cloud-create-prepare", "cloud-redeem-refused", "cloud-create-prepare"])
+    }
+
+    @Test func controllerPullFailureRecoversByPassiveStatusOnlyWithinOriginalWorkspace() async throws {
+        let rig = try rig()
+        _ = try await run("repair", rig)
+        let blocked = try await run("continue", rig)
+        let native = try #require(blocked["native_status"] as? [String: Any])
+        #expect(native["safe_reason"] as? String == "controller_image_pull_failed")
+        #expect(native["action"] as? String == "retry")
+        #expect(native["operation"] == nil)
+        #expect(blocked["api_readiness"] as? String == "unknown")
+        #expect(blocked["cluster_id"] == nil)
+        #expect((blocked["lifecycle"] as? [String: Any])?["available_actions"] as? [String] == ["remove", "stop", "disconnect"])
+        let scope = try #require(blocked["scope"] as? String)
+        let checkAgain = try LocalClusterPageCommand.parse(["version": "1", "action": "state", "scope": scope])
+        await rig.control.recoverImagePull()
+        await rig.http.setCapabilitiesReady(false)
+        let waiting = try await rig.manager.apply(checkAgain, view: rig.view)
+        #expect(waiting["api_readiness"] as? String == "waiting_on_cluster_to_connect")
+        #expect(waiting["cluster_id"] == nil)
+        await rig.http.setCapabilitiesReady(true)
+        let ready = try await rig.manager.apply(checkAgain, view: rig.view)
+        #expect(ready["api_readiness"] as? String == "connected")
+        #expect(ready["cluster_id"] as? String == "cluster-own")
+        #expect((ready["native_status"] as? [String: Any])?["safe_reason"] == nil)
+        await rig.http.switchWorkspace()
+        await #expect(throws: AgentBridgeFailure.scopeChanged) { _ = try await rig.manager.apply(checkAgain, view: rig.view) }
+        #expect(rig.events.values == ["local-repair", "local-apply"])
+    }
     @Test func lostSuccessfulRedeemRecoversCanonicalTargetWithoutMutationReplayOrRotation() async throws {
         let rig = try rig(missingCustody: true)
-        await rig.http.loseSuccessfulRedeemResponse()
+        await rig.http.simulateEnrollment(.loseRedeemResponse)
         await rig.control.useUnboundInstallation()
         let prepared = try await run("repair", rig)
         let scope = try #require(prepared["scope"] as? String)

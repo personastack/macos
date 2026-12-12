@@ -10,7 +10,7 @@ import Testing
         for action in LocalClusterPageCommand.Action.allCases {
             _ = try LocalClusterPageCommand.parse(["version": "1", "action": action.rawValue, "scope": "native-scope"])
         }
-        for extra in ["url", "manifest", "kubeconfig", "command", "path", "account_id", "workspace_id", "public_key", "sign_bytes", "attempt_id"] {
+        for extra in ["url", "manifest", "kubeconfig", "command", "path", "account_id", "workspace_id", "public_key", "sign_bytes", "attempt_id", "managed_mac_eligibility"] {
             #expect(throws: AgentBridgeFailure.invalidRequest) {
                 _ = try LocalClusterPageCommand.parse(["version": "1", "action": "install", "scope": "scope", extra: "untrusted"])
             }
@@ -20,6 +20,16 @@ import Testing
         }
         #expect(throws: AgentBridgeFailure.invalidRequest) { _ = try LocalClusterPageCommand.parse(["version": 1, "action": "state", "scope": ""]) }
         #expect(throws: AgentBridgeFailure.invalidRequest) { _ = try LocalClusterPageCommand.parse(["version": "1", "action": "install", "scope": ""]) }
+    }
+
+    @Test func malformedEligibilityRetainsReadOnlyOwnerButCannotAuthorizeSetup() throws {
+        for malformed: Any in [true, NSNull(), ["eligible": true], 1] {
+            let object: [String: Any] = ["user_id": "user-a", "workspace_id": "ws-a", "app_origin": "https://app.example",
+                                         "clusters": [], "managed_mac_eligibility": malformed]
+            let owner = try JSONDecoder().decode(LocalClusterAuthenticatedScope.self, from: JSONSerialization.data(withJSONObject: object))
+            #expect(owner.userID == "user-a")
+            #expect(owner.managedMacEligibility.failure == .statusUnavailable)
+        }
     }
 
     @Test func sameOwnerCanObserveAfterReopenButForeignOwnerCannot() throws {
