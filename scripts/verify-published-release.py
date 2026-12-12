@@ -38,6 +38,20 @@ def fetch(url, path, maximum_bytes):
             time.sleep(2)
 
 
+def read_release_metadata(repository, tag):
+    endpoint = f"repos/{repository}/releases/tags/{tag}"
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            result = subprocess.run(["gh", "api", "--hostname", "github.com", endpoint],
+                                    capture_output=True, check=True, timeout=20)
+            return json.loads(result.stdout)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if time.monotonic() >= deadline:
+                raise ValueError(f"could not read release metadata for {repository} at {tag}") from None
+            time.sleep(2)
+
+
 def verify_release(metadata, tag, notes, assets):
     if metadata.get("tag_name") != tag or metadata.get("draft") is not False or metadata.get("prerelease") is not False:
         raise ValueError("public release identity or publication state does not match")
@@ -79,23 +93,22 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     tag = f"desktop-v{version}"
     urls = {
-        "source-release.json": f"https://api.github.com/repos/personastack/macos/releases/tags/v{version}",
-        "tap-release.json": f"https://api.github.com/repos/personastack/homebrew-tap/releases/tags/{tag}",
         "source.dmg": f"https://github.com/personastack/macos/releases/download/v{version}/{name}",
         "tap.dmg": f"https://github.com/personastack/homebrew-tap/releases/download/{tag}/{name}",
         name: f"https://raw.githubusercontent.com/personastack/homebrew-tap/{tag}/Downloads/{name}",
         "latest.dmg": "https://github.com/personastack/homebrew-tap/releases/latest/download/PersonaStack-latest.dmg",
     }
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(fetch, url, output / label, size if label.endswith(".dmg") else 2 * 1024 * 1024): label
-                   for label, url in urls.items()}
+        futures = {pool.submit(fetch, url, output / label, size): label for label, url in urls.items()}
+        source_release = pool.submit(read_release_metadata, "personastack/macos", f"v{version}")
+        tap_release = pool.submit(read_release_metadata, "personastack/homebrew-tap", tag)
         for future in concurrent.futures.as_completed(futures):
             label = futures[future]
             future.result()
             if label.endswith(".dmg"):
                 verify_installer(output / label, digest, size)
-    verify_release(json.loads((output / "source-release.json").read_text()), f"v{version}", notes, {name})
-    verify_release(json.loads((output / "tap-release.json").read_text()), tag, notes, {name, "PersonaStack-latest.dmg"})
+        verify_release(source_release.result(), f"v{version}", notes, {name})
+        verify_release(tap_release.result(), tag, notes, {name, "PersonaStack-latest.dmg"})
 
     deadline = time.monotonic() + 60
     while True:

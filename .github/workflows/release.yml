@@ -241,6 +241,7 @@ jobs:
             "$GITHUB_WORKSPACE/release-notes/$RELEASE_VERSION.md"
       - name: Verify public installer cask and signed update feed
         env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.PERSONASTACK_SPARKLE_PRIVATE_ED_KEY }}
         run: |
           python3 scripts/verify-published-release.py "$RELEASE_VERSION" \

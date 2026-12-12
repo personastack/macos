@@ -1,5 +1,6 @@
 ## Upgrade notes
 
+- This release requires a Mac with Apple Silicon. Keep version 0.11.2 on Intel Macs.
 - Update PersonaStack for macOS before setting up or managing HermesAgent and OpenClaw connections with the updated web app. Keep existing personas and finish setup on the same profile.
 
 ## Added
@@ -18,7 +19,7 @@
 
 ## Fixed
 
-- **Set up this Mac** checks Apple silicon compatibility before downloading the virtual machine. If the connection takes too long, choose **Check again** to refresh its status without repeating setup.
+- **Set up this Mac** requires compatible runtime images on the connected server before downloading the virtual machine. If the connection takes too long, choose **Check again** to refresh its status without repeating setup.
 - When the selected cluster agent changes, choose **Update cluster agent** to keep using the same Mac and files.
 - Restore the main page when reopening PersonaStack through the macOS Window menu.
 - Prevent a canceled or failed restart from installing an update after Background Agents finish stopping.

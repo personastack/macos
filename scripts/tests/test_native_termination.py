@@ -61,6 +61,10 @@ struct LaunchConfiguration {
     static let shared = StackWindowManager()
     var navigateMainWindow: (URL) -> Void = { _ in }
 }
+@MainActor final class DesktopSettingsNavigation {
+    static let shared = DesktopSettingsNavigation()
+    func consumeActivation() -> Bool { false }
+}
 @MainActor final class MainWebViewHost {
     static let shared = MainWebViewHost()
     var mainWindow: NSWindow?

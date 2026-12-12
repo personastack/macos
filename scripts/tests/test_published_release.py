@@ -15,6 +15,15 @@ spec.loader.exec_module(published)
 
 
 class PublishedReleaseTests(unittest.TestCase):
+    def test_release_metadata_uses_the_authenticated_github_api(self):
+        with patch.object(published.subprocess, "run") as run:
+            run.return_value.stdout = b'{"tag_name":"desktop-v1.2.3"}'
+            self.assertEqual(published.read_release_metadata("personastack/homebrew-tap", "desktop-v1.2.3"),
+                             {"tag_name": "desktop-v1.2.3"})
+            run.assert_called_once_with(
+                ["gh", "api", "--hostname", "github.com", "repos/personastack/homebrew-tap/releases/tags/desktop-v1.2.3"],
+                capture_output=True, check=True, timeout=20)
+
     def test_public_release_requires_exact_identity_notes_and_assets(self):
         notes = "# PersonaStack 1.2.3\n\n- Fixed avatar routing.\n"
         valid = {"tag_name": "v1.2.3", "draft": False, "prerelease": False, "body": notes,
