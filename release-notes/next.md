@@ -18,6 +18,8 @@
 
 ## Fixed
 
+- **Set up this Mac** checks Apple silicon compatibility before downloading the virtual machine. If the connection takes too long, choose **Check again** to refresh its status without repeating setup.
+- When the selected cluster agent changes, choose **Update cluster agent** to keep using the same Mac and files.
 - Restore the main page when reopening PersonaStack through the macOS Window menu.
 - Prevent a canceled or failed restart from installing an update after Background Agents finish stopping.
 - Keep Quit from installing a canceled restart while Background Agents are resuming.
