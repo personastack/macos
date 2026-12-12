@@ -45,7 +45,7 @@ fixture_executable="$runtime_resources/lima/bin/limactl"
 make_bundle first "$fixture_executable" 1.0.0
 make_bundle second "$fixture_executable" 1.0.1
 for name in first second; do
-  cp -R "$runtime_resources" "$fixture_dir/$name.app/Contents/Resources/LocalCluster"
+  cp -pR "$runtime_resources" "$fixture_dir/$name.app/Contents/Resources/LocalCluster"
   "$root_dir/scripts/sign-app.sh" "$fixture_dir/$name.app"
   codesign --display -r- "$fixture_dir/$name.app" 2>&1 | sed -n 's/^designated => //p' > "$fixture_dir/$name.requirement"
 done
@@ -88,7 +88,7 @@ if sys.argv[1] not in keychains:
     subprocess.run(["security", "list-keychains", "-d", "user", "-s", *keychains, sys.argv[1]], check=True)
 PYTHON
 foreign_identity=$("$openssl_bin" x509 -in "$fixture_dir/certificate.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':')
-cp -R "$fixture_dir/first.app" "$fixture_dir/foreign.app"
+cp -pR "$fixture_dir/first.app" "$fixture_dir/foreign.app"
 codesign --force --timestamp=none --identifier ai.personastack.desktop \
   --keychain "$fixture_dir/foreign.keychain-db" --sign "$foreign_identity" "$fixture_dir/foreign.app"
 if codesign --verify --strict -R "=$(cat "$fixture_dir/first.requirement")" "$fixture_dir/foreign.app" >/dev/null 2>&1; then
@@ -97,7 +97,7 @@ fi
 if "$root_dir/scripts/verify-app-signature.sh" "$fixture_dir/foreign.app" >/dev/null 2>&1; then
   printf '%s\n' 'Bundle validation accepted a foreign signer.' >&2; exit 1
 fi
-cp -R "$fixture_dir/first.app" "$fixture_dir/adhoc.app"
+cp -pR "$fixture_dir/first.app" "$fixture_dir/adhoc.app"
 codesign --force --sign - "$fixture_dir/adhoc.app" >/dev/null 2>&1
 if "$root_dir/scripts/verify-app-signature.sh" "$fixture_dir/adhoc.app" >/dev/null 2>&1; then
   printf '%s\n' 'Bundle validation accepted an ad-hoc signer.' >&2; exit 1

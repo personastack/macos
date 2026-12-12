@@ -210,10 +210,15 @@ if operation == 'prepare':
     (runtime/'bin/limactl').chmod(0o755)
     (runtime/'share/lima').mkdir(parents=True)
     (runtime/'share/lima/lima-guestagent.Linux-aarch64.gz').write_bytes(b'guestagent')
+    (runtime/'share/lima/lima-guestagent.Linux-aarch64.gz').chmod(0o644)
     manifest.write_text('unsigned')
+    manifest.chmod(0o644)
 elif operation == 'verify-unsigned':
     assert manifest.read_text() == 'unsigned', 'fixture lacks unsigned Lima receipt'
     assert (runtime/'share/lima/lima-guestagent.Linux-aarch64.gz').read_bytes() == b'guestagent'
+    assert manifest.stat().st_mode & 0o777 == 0o644
+    assert (runtime/'share/lima/lima-guestagent.Linux-aarch64.gz').stat().st_mode & 0o777 == 0o644
+    assert (runtime/'bin/limactl').stat().st_mode & 0o777 == 0o755
     for binary in ('PersonaStack', 'PersonaStackHarnessHook', 'PersonaStackAgentBridge'):
         assert (app/'Contents/MacOS'/binary).read_bytes() == b'ARM64 inert fixture'
 elif operation == 'seal':
