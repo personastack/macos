@@ -68,7 +68,7 @@ final class IMessageSetupManager: NSObject, ObservableObject, WKScriptMessageHan
         var showMetadataConsent: (@MainActor (NSWindow?) async -> Bool)?
         var openMessages: @MainActor () -> Void = { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Messages.app")) }
         var openSettings: @MainActor (String) -> Void = { section in
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + section) { NSWorkspace.shared.open(url) }
+            PermissionGuide.shared.openMessagesSettings(section)
         }
         var openLoginItems: @MainActor () -> Void = { SMAppService.openSystemSettingsLoginItems() }
         var navigate: @MainActor (URL) -> Void = { MainWebViewHost.shared.navigate(to: $0) }

@@ -124,6 +124,8 @@ func cuaSetupPermissionGuidanceNamesOnlyMissingGrants() async {
         let model = CuaSetupModel(operations: fixture.operations)
         model.refresh()
         await model.waitForOperation()
+        #expect(model.missingPanes.contains(.accessibility) == !accessibility)
+        #expect(model.missingPanes.contains(.recording) == !recording)
         #expect(model.message.contains(expected))
         #expect(model.primaryAction == .permissions && !model.ready)
         #expect(fixture.calls == ["observe"])

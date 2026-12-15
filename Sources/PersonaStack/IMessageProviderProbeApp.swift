@@ -291,7 +291,6 @@ private struct IMessageProviderProbeRoot: View {
     }
 
     private func openSettings(_ section: String) {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(section)") else { return }
-        NSWorkspace.shared.open(url)
+        PermissionGuide.shared.openMessagesSettings(section)
     }
 }

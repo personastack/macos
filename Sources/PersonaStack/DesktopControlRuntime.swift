@@ -329,6 +329,16 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
         selectedCuaInstallation = installation
     }
 
+    func openCuaPermissionSettings(_ pane: CuaPermissionPane) async throws {
+        try requireCuaSetupAvailable()
+        let generation = lifecycleGeneration
+        guard let installation = try await installer.discoverExisting() else { throw CuaMCPProxyError.notStarted }
+        try requireCurrentLifecycle(generation)
+        try Task.checkCancellation()
+        try requireCuaSetupAvailable()
+        PermissionGuide.shared.open(pane.rawValue, application: installation.applicationURL)
+    }
+
     func requestCuaPermissionsForSetup() async throws {
         try requireCuaSetupAvailable()
         let setupExecutor = executor

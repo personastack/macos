@@ -207,6 +207,29 @@ final class CuaSetupModel: ObservableObject {
         case .unknown, .installed, .unavailable: return .check
         }
     }
+
+    var missingPanes: [CuaPermissionPane] {
+        guard !busy, primaryAction == .permissions, case .permissions(let grants) = observation else { return [] }
+        var panes: [CuaPermissionPane] = []
+        if !grants.accessibility { panes.append(.accessibility) }
+        if !grants.screenRecording { panes.append(.recording) }
+        return panes
+    }
+
+    private var openingPane: Task<Void, Never>?
+
+    func openSettings(_ pane: CuaPermissionPane) {
+        guard missingPanes.contains(pane) else { return }
+        openingPane?.cancel()
+        openingPane = Task { [weak self] in
+            do { try await DesktopControlRuntime.shared.openCuaPermissionSettings(pane) }
+            catch {
+                guard !Task.isCancelled else { return }
+                self?.outcome = .failure(DesktopControlRuntime.cuaSetupFailureMessage(error))
+            }
+        }
+    }
+
     var primaryLabel: String {
         switch primaryAction {
         case .install: return feedback == .failure ? "Retry Install" : "Install CUA"
@@ -242,6 +265,7 @@ final class CuaSetupModel: ObservableObject {
 
     private func run(_ action: Action, onReady: (@MainActor () -> Void)? = nil) {
         guard activity == .idle, intent != .connectionRecovery else { return }
+        openingPane?.cancel()
         let previousOutcome = outcome
         activity = .running(action)
         if action != .refresh { outcome = .none }
@@ -333,6 +357,7 @@ final class CuaSetupModel: ObservableObject {
     }
     func cancel() {
         generation = UUID()
+        openingPane?.cancel()
         task?.cancel()
         task = nil
         activity = .idle
@@ -356,6 +381,13 @@ private struct CuaSetupView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     feedbackPanel
+                    if !model.missingPanes.isEmpty {
+                        HStack {
+                            ForEach(model.missingPanes, id: \.self) { pane in
+                                Button("Open " + pane.title) { model.openSettings(pane) }
+                            }
+                        }
+                    }
                     if model.installed {
                         Label("CUA is installed", systemImage: "checkmark.circle")
                             .foregroundStyle(.secondary)
