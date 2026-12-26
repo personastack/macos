@@ -123,10 +123,6 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         window.contentView = webView
         presentation = PopoutWindowPresentation(window: window, webView: webView, kind: .chat, defaults: defaults)
         presentation.onCollapseChat = { [weak self] in self?.requestCollapse() }
-        presentation.onResetChat = { [weak self] in
-            guard let self, !self.disposed, !self.closePending else { return }
-            self.webView.evaluateJavaScript("window.personastackResetChat?.()", completionHandler: nil)
-        }
         window.delegate = self
         webView.navigationDelegate = self
         webView.uiDelegate = self

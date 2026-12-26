@@ -62,8 +62,6 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
     let pinButton: NSButton
     let collapseButton = WindowChromeButton(frame: .zero)
     var onCollapseChat: (() -> Void)?
-    let resetButton = WindowChromeButton(frame: .zero)
-    var onResetChat: (() -> Void)?
     private let pinAccessory = NSTitlebarAccessoryViewController()
     private let chatTitle = NSTextField(labelWithString: "")
     private var pinAccessoryConstraints: [NSLayoutConstraint] = []
@@ -125,7 +123,7 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
             accessoryView.addSubview(pinButton)
             pinAccessoryConstraints = [
                 kind == .chat
-                    ? pinButton.trailingAnchor.constraint(equalTo: accessoryView.trailingAnchor, constant: -36)
+                    ? pinButton.trailingAnchor.constraint(equalTo: accessoryView.trailingAnchor, constant: -4)
                     : pinButton.centerXAnchor.constraint(equalTo: accessoryView.centerXAnchor),
                 pinButton.centerYAnchor.constraint(equalTo: accessoryView.centerYAnchor),
                 pinButton.widthAnchor.constraint(equalToConstant: 24),
@@ -166,7 +164,6 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
         } else {
             window.toolbar = toolbar
         }
-        if kind == .chat { installChatReset() }
         if kind == .stackGraph { installGraphOverlay(webView: webView) }
         window.center()
         let initialFrame = geometry.read(kind) ?? window.frame
@@ -182,40 +179,6 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(willExitFullscreen), name: NSWindow.willExitFullScreenNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(didExitFullscreen), name: NSWindow.didExitFullScreenNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(didEnterFullscreen), name: NSWindow.didEnterFullScreenNotification, object: window)
-    }
-
-    private func installChatReset() {
-        // Bootstrap Icons 1.11.3, arrow-counterclockwise. A template image
-        // follows the native titlebar foreground without changing the artwork.
-        let svg = """
-        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
-        <path fill-rule="evenodd" d="M8 3a5 5 0 1 1-4.546 2.914.5.5 0 0 0-.908-.417A6 6 0 1 0 8 2z"/>
-        <path d="M8 4.466V.534a.25.25 0 0 0-.41-.192L5.23 2.308a.25.25 0 0 0 0 .384l2.36 1.966A.25.25 0 0 0 8 4.466"/>
-        </svg>
-        """
-        let image = NSImage(data: Data(svg.utf8))
-        image?.isTemplate = true
-        resetButton.image = image
-        resetButton.imagePosition = .imageOnly
-        resetButton.controlSize = .small
-        resetButton.setAccessibilityLabel("Reset chat")
-        resetButton.toolTip = "Reset chat"
-        resetButton.target = self
-        resetButton.action = #selector(resetChat)
-        let view = pinAccessory.view
-        resetButton.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(resetButton)
-        NSLayoutConstraint.activate([
-            resetButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
-            resetButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            resetButton.widthAnchor.constraint(equalToConstant: 24),
-            resetButton.heightAnchor.constraint(equalToConstant: 24),
-        ])
-    }
-
-    @objc private func resetChat() {
-        guard !invalidated, kind == .chat else { return }
-        onResetChat?()
     }
 
     @objc private func collapseChat() {
@@ -289,7 +252,6 @@ final class PopoutWindowPresentation: NSObject, NSToolbarDelegate {
         recordGeometry()
         invalidated = true
         onCollapseChat = nil
-        onResetChat = nil
         titleObservation = nil
         graphOverlay?.invalidate()
         NotificationCenter.default.removeObserver(self)

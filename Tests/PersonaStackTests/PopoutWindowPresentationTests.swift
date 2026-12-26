@@ -55,7 +55,6 @@ struct PopoutWindowPresentationTests {
             #expect(chat.presentation.collapseButton.frame.maxX <= chat.presentation.pinButton.frame.minX)
             #expect(chat.presentation.collapseButton.frame.size == NSSize(width: 24, height: 24))
             #expect(chat.presentation.pinButton.frame.size == NSSize(width: 24, height: 24))
-            #expect(chat.presentation.resetButton.frame.size == NSSize(width: 24, height: 24))
         }
     }
 
@@ -219,20 +218,18 @@ struct PopoutWindowPresentationTests {
                 #expect(window.titlebarAccessoryViewControllers.contains { $0.layoutAttribute == .right })
                 if kind == .chat {
                     #expect(!chrome.pinButton.isBordered)
-                    #expect(!chrome.resetButton.isBordered)
+                    #expect(!chrome.collapseButton.isBordered)
                     #expect(chrome.pinButton.accessibilityLabel() == "Always on top")
                     let pinImageRect = try #require(chrome.pinButton.cell).imageRect(forBounds: chrome.pinButton.bounds)
                     #expect(pinImageRect.height >= 12)
-                    #expect(chrome.resetButton.accessibilityLabel() == "Reset chat")
-                    #expect(chrome.resetButton.image != nil)
-                    let accessory = try #require(chrome.resetButton.superview)
+                    #expect(chrome.collapseButton.accessibilityLabel() == "Collapse Chat")
+                    let accessory = try #require(chrome.pinButton.superview)
                     accessory.layoutSubtreeIfNeeded()
-                    #expect(chrome.resetButton.frame.minX >= chrome.pinButton.frame.maxX)
-                    #expect(accessory.bounds.maxX - chrome.resetButton.frame.maxX == 4)
-                    var resets = 0
-                    chrome.onResetChat = { resets += 1 }
-                    chrome.resetButton.performClick(nil)
-                    #expect(resets == 1)
+                    let buttons = accessory.subviews.compactMap { $0 as? NSButton }
+                    #expect(buttons.count == 2)
+                    #expect(chrome.collapseButton.superview === accessory)
+                    #expect(chrome.pinButton.frame.minX - chrome.collapseButton.frame.maxX == 8)
+                    #expect(accessory.bounds.maxX - chrome.pinButton.frame.maxX == 4)
                 }
                 #expect(chrome.pinButton.controlSize == .small)
                 #expect(chrome.pinButton.frame.size == NSSize(width: 24, height: 24), "\(kind.rawValue) pin frame")
@@ -252,7 +249,7 @@ struct PopoutWindowPresentationTests {
                 chrome.setCollapsed(true)
                 chrome.setCollapsed(false)
                 #expect(!chrome.pinButton.isBordered)
-                #expect(!chrome.resetButton.isBordered)
+                #expect(!chrome.collapseButton.isBordered)
                 #expect(window.appearance?.name == .darkAqua)
             }
             chrome.updateTitle("  Name · Chat  ")

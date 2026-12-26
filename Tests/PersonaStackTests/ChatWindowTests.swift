@@ -13,40 +13,40 @@ struct ChatWindowTests {
         defer { chat.dispose() }
         for _ in 0..<3 {
             #expect(chat.presentation.pinButton.window === chat.window)
-            #expect(chat.presentation.resetButton.window === chat.window)
+            #expect(chat.presentation.collapseButton.window === chat.window)
             chat.apply(.collapse)
             #expect(chat.presentation.pinButton.window == nil)
-            #expect(chat.presentation.resetButton.window == nil)
+            #expect(chat.presentation.collapseButton.window == nil)
             chat.apply(.expand)
             #expect(chat.presentation.pinButton.window === chat.window)
-            #expect(chat.presentation.resetButton.window === chat.window)
+            #expect(chat.presentation.collapseButton.window === chat.window)
             #expect(chat.window.titlebarAccessoryViewControllers.count == 1)
         }
     }
 
-    @MainActor @Test func nativeResetInvokesHostedChatAction() async throws {
+    @MainActor @Test func pinnedAvatarPreservesHostedSelectionAndDraft() async throws {
         _ = NSApplication.shared
         let preferences = PopoutTestPreferences()
         let chat = PersonaChatWindow(url: URL(string: "https://example.invalid")!, loadPage: false,
             defaults: preferences.defaults) {}
         defer { chat.dispose() }
         chat.webView.navigationDelegate = nil
-        chat.webView.loadHTMLString("<script>window.resetCount = 0; window.personastackResetChat = () => { window.resetCount++; };</script>", baseURL: nil)
+        chat.webView.loadHTMLString("<textarea></textarea>", baseURL: nil)
         var ready = false
         for _ in 0..<40 {
-            ready = (try? await chat.webView.evaluateJavaScript("typeof window.personastackResetChat === 'function'")) as? Bool == true
+            ready = (try? await chat.webView.evaluateJavaScript("!!document.querySelector('textarea')")) as? Bool == true
             if ready { break }
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(ready)
-        chat.presentation.resetButton.performClick(nil)
-        var called = false
-        for _ in 0..<40 {
-            called = (try? await chat.webView.evaluateJavaScript("window.resetCount === 1")) as? Bool == true
-            if called { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(called)
+        try #require(ready)
+        _ = try await chat.webView.evaluateJavaScript("window.selectedChat = 'older'; document.querySelector('textarea').value = 'unfinished'")
+        chat.apply(.pin)
+        chat.apply(.collapse)
+        #expect(chat.webView.collapsed)
+        chat.apply(.expand)
+        #expect(chat.window.level == .floating)
+        let state = try await chat.webView.evaluateJavaScript("[window.selectedChat, document.querySelector('textarea').value]")
+        #expect(state as? [String] == ["older", "unfinished"])
     }
 
     @MainActor @Test func directCloseRetiresChatAndAllowsFreshWindow() throws {
@@ -141,6 +141,9 @@ struct ChatWindowTests {
 
     @Test func testStrictCommands() {
         #expect(ChatWindowCommand.parse(["version": "1", "action": "open_persona_chat", "persona_id": "p-1", "scope": "s"], main: true) == .open("p-1", "s"))
+        for action in ["reset", "new_chat", "select_chat"] {
+            #expect(ChatWindowCommand.parse(["version": "1", "action": action], main: false) == nil)
+        }
         for action in ["minimize", "close", "collapse", "expand", "pin", "open_persona_settings"] {
             #expect(ChatWindowCommand.parse(["version": "1", "action": action], main: false) != nil)
             #expect(ChatWindowCommand.parse(["version": "1", "action": action, "extra": "bad"], main: false) == nil)
