@@ -207,10 +207,9 @@ type openClawRPCSession struct {
 	agentID       string
 	conn          *websocket.Conn
 	writeMu       sync.Mutex
-	pendingMu     sync.Mutex
+	pendingMu     sync.Mutex // Protects request admission and the terminal error together.
 	pending       map[string]chan openClawResponse
 	closed        chan struct{}
-	errMu         sync.Mutex
 	err           error
 	handle        RunEventHandler
 	startedMu     sync.Mutex
@@ -294,24 +293,20 @@ func (session *openClawRPCSession) removePending(id string) {
 }
 
 func (session *openClawRPCSession) currentError() error {
-	session.errMu.Lock()
-	defer session.errMu.Unlock()
+	session.pendingMu.Lock()
+	defer session.pendingMu.Unlock()
 	return session.err
 }
 
 func (session *openClawRPCSession) fail(err error) {
-	session.errMu.Lock()
-	if session.err == nil {
-		session.err = err
-	}
-	session.errMu.Unlock()
-	close(session.closed)
 	session.pendingMu.Lock()
+	defer session.pendingMu.Unlock()
+	session.err = err
+	close(session.closed)
 	for id, ch := range session.pending {
 		delete(session.pending, id)
 		close(ch)
 	}
-	session.pendingMu.Unlock()
 }
 
 func (session *openClawRPCSession) readLoop() {
