@@ -211,6 +211,11 @@ public final class IMessageSubprocessTransport: IMessageRPCTransport, @unchecked
     }
 
     private static func writeAll(_ data: Data, descriptor: Int32) throws {
+        #if canImport(Darwin)
+        // Darwin can deliver SIGPIPE to another thread. Suppress it on this
+        // pipe so a closed provider input returns EPIPE to the writer.
+        guard fcntl(descriptor, F_SETNOSIGPIPE, 1) == 0 else { throw IMessageRPCError.processExited }
+        #else
         // Block SIGPIPE on this IO thread only. A closed provider pipe is an
         // uncertain transport failure, never a process-wide signal policy.
         var blocked = sigset_t(), previous = sigset_t(), pendingBefore = sigset_t()
@@ -226,6 +231,7 @@ public final class IMessageSubprocessTransport: IMessageRPCTransport, @unchecked
             }
             _ = pthread_sigmask(SIG_SETMASK, &previous, nil)
         }
+        #endif
         try data.withUnsafeBytes { bytes in
             guard let base = bytes.baseAddress else { return }
             var offset = 0

@@ -7,6 +7,29 @@ import Darwin
 import Glibc
 #endif
 
+@Test func iMessageSubprocessTransportSurvivesProviderClosingInput() async {
+    // Exercise the real writer in a separate process. Test runners can ignore
+    // SIGPIPE, hiding a provider exit that would otherwise terminate the app.
+    await #expect(processExitsWith: .success) {
+        signal(SIGPIPE, SIG_DFL)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("imessage-exit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let executable = root.appendingPathComponent("imsg")
+        try Data("#!/bin/sh\nexec 0<&-\nprintf x\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let transport = IMessageSubprocessTransport(testExecutableURL: executable, testBundleURL: root)
+        try await transport.launch()
+        guard try await transport.read(maximumBytes: 1) == Data("x".utf8) else { throw IMessageRPCError.invalidResponse }
+        do {
+            try await transport.write(Data("status\n".utf8))
+            throw IMessageRPCError.invalidResponse
+        } catch IMessageRPCError.processExited {
+            await transport.terminate()
+        }
+    }
+}
+
 @Test(arguments: [false, true])
 func iMessageSubprocessTransportStopsItsOwnedDescendantsAfterTimeoutOrCancellation(cancel: Bool) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("imessage-process-\(UUID().uuidString)")
