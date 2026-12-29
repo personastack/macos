@@ -4,6 +4,23 @@ import UserNotifications
 @testable import PersonaStack
 
 struct DesktopNotificationCoordinatorTests {
+    @Test(.enabled(if: Bundle.main.bundleIdentifier == nil))
+    @MainActor func unbundledLaunchAndReceiverDoNotRequireANotificationCenter() async throws {
+        let notifications = DesktopNotificationCoordinator()
+        notifications.install()
+        let url = try #require(URL(string: "http://127.0.0.1:8080/user/personas"))
+        let receiver = PersonaStackWebView.Coordinator(appURL: url,
+            notificationCoordinator: notifications, concernNotificationsEnabled: { true })
+        receiver.handleConcernMessage(name: "personastackConcern", isMainFrame: true, host: url.host,
+            body: ["version": "1", "event": "created"], appURL: url)
+        notifications.postUpdateAvailable(version: "1.0.0")
+        notifications.postUpdateReady(version: "1.0.0")
+        notifications.clearUpdateNotifications(version: "1.0.0")
+        #expect(try await notifications.requestAuthorizationIfNeeded() == false)
+        #expect(try await notifications.requestAuthorizationForSetup() == false)
+        #expect(try await notifications.verifyPermissionDelivery() == false)
+    }
+
     @Test @MainActor func explicitSetupMakesARequestDuringAnEarlierSettingsRead() async throws {
         var settingsRead: CheckedContinuation<UNAuthorizationStatus, Never>?
         var approval: CheckedContinuation<Bool, Error>?

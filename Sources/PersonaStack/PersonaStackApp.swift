@@ -442,10 +442,10 @@ struct PersonaStackWebView: NSViewRepresentable {
             appURL: URL,
             notificationCoordinator: UNUserNotificationCenterDelegate? = DesktopNotificationCoordinator.shared,
             configureNotificationCenter: @escaping (UNUserNotificationCenterDelegate) -> Void = { delegate in
-                UNUserNotificationCenter.current().delegate = delegate
+                DesktopNotificationCoordinator.center?.delegate = delegate
             },
             scheduleNotification: @escaping (UNNotificationRequest) -> Void = { request in
-                UNUserNotificationCenter.current().add(request)
+                DesktopNotificationCoordinator.center?.add(request)
             },
             loadRequest: @escaping @MainActor (WKWebView, URLRequest) -> AnyObject? = { webView, request in
                 webView.load(request)

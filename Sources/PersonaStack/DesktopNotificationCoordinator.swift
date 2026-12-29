@@ -10,9 +10,9 @@ final class DesktopNotificationAuthorization {
     private var pending: Task<Bool, Error>?
 
     init(settings: @escaping () async -> UNAuthorizationStatus = {
-        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        await DesktopNotificationCoordinator.center?.notificationSettings().authorizationStatus ?? .denied
     }, request: @escaping (UNAuthorizationOptions) async throws -> Bool = { options in
-        try await UNUserNotificationCenter.current().requestAuthorization(options: options)
+        try await DesktopNotificationCoordinator.center?.requestAuthorization(options: options) ?? false
     }) {
         self.settings = settings
         self.request = request
@@ -46,7 +46,13 @@ final class DesktopNotificationCoordinator: NSObject, UNUserNotificationCenterDe
         case restart
     }
 
-    private var center: UNUserNotificationCenter { .current() }
+    // UNUserNotificationCenter.current() raises an Objective-C exception in an
+    // unpackaged executable. Developer launches can still use the rest of the app.
+    nonisolated static var center: UNUserNotificationCenter? {
+        guard Bundle.main.bundleIdentifier != nil, Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        return .current()
+    }
+
     private let authorization = DesktopNotificationAuthorization()
     private let availableCategory = "PERSONASTACK_DESKTOP_UPDATE_AVAILABLE"
     private let readyCategory = "PERSONASTACK_DESKTOP_UPDATE_READY"
@@ -61,6 +67,7 @@ final class DesktopNotificationCoordinator: NSObject, UNUserNotificationCenterDe
     }
 
     func install() {
+        guard let center = Self.center else { return }
         center.delegate = self
         let download = UNNotificationAction(identifier: "PERSONASTACK_DOWNLOAD_UPDATE", title: "Download Update…", options: [.foreground])
         let restart = UNNotificationAction(identifier: "PERSONASTACK_RESTART_UPDATE", title: "Restart to Update", options: [.foreground])
@@ -84,6 +91,7 @@ final class DesktopNotificationCoordinator: NSObject, UNUserNotificationCenterDe
     }
 
     func verifyPermissionDelivery() async throws -> Bool {
+        guard let center = Self.center else { return false }
         let content = UNMutableNotificationContent()
         content.title = "PersonaStack"
         content.body = "Notifications are working on this Mac."
@@ -122,7 +130,7 @@ final class DesktopNotificationCoordinator: NSObject, UNUserNotificationCenterDe
             content: content,
             trigger: nil
         )
-        center.add(request)
+        Self.center?.add(request)
     }
 
     func postUpdateReady(version: String) {
@@ -135,7 +143,7 @@ final class DesktopNotificationCoordinator: NSObject, UNUserNotificationCenterDe
             content: content,
             trigger: nil
         )
-        center.add(request)
+        Self.center?.add(request)
     }
 
     func clearUpdateNotifications(version: String) {
@@ -152,8 +160,8 @@ final class DesktopNotificationCoordinator: NSObject, UNUserNotificationCenterDe
     }
 
     private func clearNotification(identifier: String) {
-        center.removePendingNotificationRequests(withIdentifiers: [identifier])
-        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        Self.center?.removePendingNotificationRequests(withIdentifiers: [identifier])
+        Self.center?.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
     nonisolated func userNotificationCenter(
