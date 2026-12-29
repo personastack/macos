@@ -8,6 +8,16 @@ private func hookSignalArrived(_ semaphore: DispatchSemaphore, timeout: TimeInte
 }
 
 struct HarnessHookStateTests {
+    @Test func unavailableHookInputThrowsWithoutTerminatingTheHelper() throws {
+        let pipe = Pipe()
+        let reader = pipe.fileHandleForReading
+        try #require(fcntl(reader.fileDescriptor, F_SETFL, O_NONBLOCK) == 0)
+        #expect(throws: (any Error).self) { try HarnessHookInput.read(from: reader) }
+        try pipe.fileHandleForWriting.write(contentsOf: Data(#"{"session_id":"session-a"}"#.utf8))
+        try pipe.fileHandleForWriting.close()
+        #expect(try HarnessHookInput.read(from: reader).sessionID == "session-a")
+    }
+
     @Test func inputRetainsOnlyBoundedSessionAndTurnIdentity() throws {
         let input = try HarnessHookInput.decode(Data("{\"session_id\":\"session-a\",\"turn_id\":\"turn-a\",\"prompt\":\"private\",\"transcript_path\":\"/private\"}".utf8))
         #expect(input.sessionID == "session-a")

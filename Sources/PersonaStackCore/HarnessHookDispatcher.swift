@@ -1,6 +1,13 @@
 import Darwin
 import Foundation
 
+extension HarnessHookInput {
+    public static func read(from handle: FileHandle) throws -> Self {
+        guard let data = try handle.read(upToCount: 512 * 1024 + 1) else { throw LocalSessionError.invalidRequest }
+        return try decode(data)
+    }
+}
+
 /// Each installed connection hook applies the same harness event to its own contributor.
 public enum HarnessHookDispatcher {
     public static func dispatch(_ credential: HarnessActivityCredential, event: String, input: HarnessHookInput,
