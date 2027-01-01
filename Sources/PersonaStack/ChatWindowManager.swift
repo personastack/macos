@@ -85,6 +85,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
     private var collapsed = false
     private var disposed = false
     private var closePending = false
+    private var awaitingInitialPage = true
     private var documentGeneration = UUID()
     private let mediaPermission = DesktopMediaCapturePermission.shared
     init(url: URL, loadPage: Bool = true, defaults: UserDefaults = .standard,
@@ -283,6 +284,13 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
                           sourceIsMainFrame: Bool = true, downloadRequested: Bool = false,
                           openExternalURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }) -> WKNavigationActionPolicy {
         guard !disposed else { return .cancel }
+        // The app's first load has a main-frame target but no source document yet.
+        // Consume that exception before any hosted content can create child frames.
+        if awaitingInitialPage, mainFrame, destination == url, !downloadRequested, !userActivated {
+            awaitingInitialPage = false
+            return .allow
+        }
+        guard sourceIsMainFrame else { return .cancel }
         if NavigationPolicy.shouldDownload(destination, requested: downloadRequested, appURL: url) { return .download }
         if destination == url && mainFrame { return .allow }
         guard userActivated else {
@@ -292,8 +300,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         }
         // The chat header requests a new window, so the target frame can be nil.
         if destination.path == "/user/stacks/settings", NavigationPolicy.keepsInApp(destination, appURL: url) {
-            guard sourceIsMainFrame,
-                  let items = URLComponents(url: destination, resolvingAgainstBaseURL: false)?.queryItems else { return .cancel }
+            guard let items = URLComponents(url: destination, resolvingAgainstBaseURL: false)?.queryItems else { return .cancel }
             let ids = items.filter { $0.name == "stack_id" }
             guard ids.count == 1, let id = ids[0].value, StackWindowCommand.validStackID(id) else { return .cancel }
             navigateMainWindow(destination)

@@ -5,6 +5,27 @@ import WebKit
 @testable import PersonaStack
 
 struct ChatStackNavigationTests {
+    @MainActor @Test func initialChatLoadDoesNotRequireAnExistingMainDocument() {
+        _ = NSApplication.shared
+        let preferences = PopoutTestPreferences()
+        let page = URL(string: "https://example.invalid/user/personas/chat/desktop-popout?persona_id=p")!
+        let other = URL(string: "https://example.invalid/user/personas/chat/desktop-popout?persona_id=q")!
+        let chat = PersonaChatWindow(url: page, loadPage: false, defaults: preferences.defaults) {}
+        defer { chat.dispose() }
+        @MainActor func withoutMainSource(_ target: URL, main: Bool = true, click: Bool = false,
+                                         download: Bool = false) -> WKNavigationActionPolicy {
+            chat.navigationPolicy(for: target, userActivated: click, mainFrame: main,
+                                  sourceIsMainFrame: false, downloadRequested: download)
+        }
+        #expect(withoutMainSource(other) == .cancel)
+        #expect(withoutMainSource(page, main: false) == .cancel)
+        #expect(withoutMainSource(page, click: true) == .cancel)
+        #expect(withoutMainSource(page, download: true) == .cancel)
+        #expect(withoutMainSource(page) == .allow)
+        #expect(withoutMainSource(page) == .cancel)
+        #expect(chat.navigationPolicy(for: page, userActivated: false, mainFrame: true) == .allow)
+    }
+
     @MainActor @Test func stackLinksReopenTheMainWindowWithoutReplacingChat() throws {
         _ = NSApplication.shared
         let preferences = PopoutTestPreferences()
