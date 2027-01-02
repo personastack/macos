@@ -9,7 +9,7 @@ struct DesktopCuaFailure: Error {
     static func from(_ result: [String: Any], tool: String) -> Self {
         let structured = result["structuredContent"] as? [String: Any]
         let refusal = structured?["refusal"] as? [String: Any]
-        // Cua 0.29.1 uses all three reviewed locations: refusal.code for
+        // Cua 0.91.1 uses all three reviewed locations: refusal.code for
         // policy/target refusals, code for structured tool failures, and
         // error for launch_app's legacy structured failure envelope.
         let launchError = tool == "launch_app" ? structured?["error"] as? String : nil

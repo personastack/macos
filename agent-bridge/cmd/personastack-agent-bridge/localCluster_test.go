@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 	"github.com/personastack/macos/agent-bridge/internal/localcluster"
 )
 
@@ -86,5 +87,32 @@ func TestHeadlessRemovalWithoutRuntimeNeedsNoBundleOrCredentials(t *testing.T) {
 	defer owner.Close()
 	if removeLocalRuntimeForBundle(context.Background(), directory, filepath.Join(canonical, "missing.app")) == nil {
 		t.Fatal("headless removal raced the live owner")
+	}
+}
+
+func TestParallelBridgeProcessOwners(t *testing.T) {
+	t.Parallel()
+	// The Go test runner may use group-writable intermediate directories.
+	root, err := os.MkdirTemp("/tmp", "ps-pair-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	home, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, build := range []buildinfo.Build{buildinfo.Production, buildinfo.Dev} {
+		directory := build.BridgeDirectory(home)
+		owner, err := localcluster.AcquireProcessOwner(directory)
+		if err != nil {
+			t.Fatalf("%s helper cannot coexist: %v", build, err)
+		}
+		defer owner.Close()
+		duplicate, err := localcluster.AcquireProcessOwner(directory)
+		if err == nil {
+			duplicate.Close()
+			t.Fatal("duplicate owner admitted")
+		}
 	}
 }

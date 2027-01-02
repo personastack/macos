@@ -156,3 +156,35 @@ struct DesktopSkillsManagerTests {
         #expect(try files.read(original.directory, origin: origin).digest == digest)
     }
 }
+
+extension DesktopSkillsManagerTests {
+    @Test func pagedPreviewLoadsContentsOnlyForSelectedHandles() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = DesktopSkillFiles(metadataRoot: root.appendingPathComponent("metadata"))
+        for name in ["a", "b", "c", "d", "e"] {
+            _ = try files.write(root: root, name: name, files: [.init(relativePath: "SKILL.md", content: "Hello")],
+                                expectedDigest: "", overwrite: false, origin: origin)
+        }
+        let manager = DesktopSkillsManager(files: files, pickFolder: { _ in root })
+        let view = WKWebView()
+        manager.register(view, appURL: origin)
+        let picker = try await manager.apply(request("choose_folder", ["direction": "upload"]), view: view)
+        let folder = try #require(picker["folder_id"] as? String)
+        let first = try await manager.apply(request("list", ["folder_id": folder, "cursor": ""]), view: view)
+        let rows = try #require(first["skills"] as? [[String: Any]])
+        #expect(rows.count == 4 && rows.allSatisfy { $0["files"] == nil })
+        let id = try #require(rows.first?["local_id"] as? String)
+        let cursor = try #require(first["next_cursor"] as? String)
+        let next = request("list", ["folder_id": folder, "cursor": cursor])
+        let last = try await manager.apply(next, view: view)
+        #expect((last["skills"] as? [[String: Any]])?.count == 1 && last["next_cursor"] == nil)
+        do {
+            _ = try await manager.apply(next, view: view)
+            Issue.record("Consumed cursors must be rejected")
+        } catch LocalSessionError.staleRequest {}
+        let selected = try await manager.apply(request("read", ["folder_id": folder, "local_id": id]), view: view)
+        let record = try #require((selected["skills"] as? [[String: Any]])?.first)
+        #expect((record["files"] as? [[String: String]])?.first?["content"] == "Hello")
+    }
+}

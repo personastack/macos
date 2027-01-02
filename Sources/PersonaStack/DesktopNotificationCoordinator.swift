@@ -56,14 +56,14 @@ final class DesktopNotificationCoordinator: NSObject, UNUserNotificationCenterDe
     private let authorization = DesktopNotificationAuthorization()
     private let availableCategory = "PERSONASTACK_DESKTOP_UPDATE_AVAILABLE"
     private let readyCategory = "PERSONASTACK_DESKTOP_UPDATE_READY"
-    private var openConcern: (@MainActor (URL) -> Void)?
+    private var openNotification: (@MainActor (URL) -> Void)?
 
     override init() {
         super.init()
     }
 
-    func installConcernNavigation(_ action: @escaping @MainActor (URL) -> Void) {
-        openConcern = action
+    func installNotificationNavigation(_ action: @escaping @MainActor (URL) -> Void) {
+        openNotification = action
     }
 
     func install() {
@@ -190,10 +190,11 @@ final class DesktopNotificationCoordinator: NSObject, UNUserNotificationCenterDe
         case .download: DesktopUpdater.shared.downloadLatestUpdate()
         case .restart: DesktopUpdater.shared.restartToInstall()
         case nil:
-            guard requestIdentifier.hasPrefix("personastack-concern-"),
-                  actionIdentifier == UNNotificationDefaultActionIdentifier,
-                  let destination = NotificationBridge.concernDestination(userInfo, appURL: appURL) else { return }
-            openConcern?(destination)
+            guard actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+            let destination = requestIdentifier.hasPrefix("personastack-concern-")
+                ? NotificationBridge.concernDestination(userInfo, appURL: appURL)
+                : NotificationBridge.Mention.destination(identifier: requestIdentifier, info: userInfo, appURL: appURL)
+            if let destination { openNotification?(destination) }
         }
     }
 

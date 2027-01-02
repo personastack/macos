@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 
 public enum DesktopSkillTransferError: String, Error, LocalizedError, Sendable {
+    case largePreview = "Choose a smaller skill folder or refresh the desktop app to load this folder in pages."
     case collectionFolderRequired = "Choose a folder containing skills to download a copy or a skill with a different name."
     public var errorDescription: String? { rawValue }
 }
@@ -33,8 +34,10 @@ public struct DesktopLocalSkill: Sendable {
 
 /// The caller supplies only a directory chosen by a native file picker, never a web path.
 public struct DesktopSkillFiles: Sendable {
+    // Listings and writes share one lane, including direct-folder and collection aliases.
+    private static let transfers = NSRecursiveLock()
     private let metadataRoot: URL
-    public init(metadataRoot: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/PersonaStack/SkillSync")) {
+    public init(metadataRoot: URL = DesktopBuild.current.supportDirectory.appendingPathComponent("SkillSync")) {
         self.metadataRoot = metadataRoot
     }
 
@@ -53,14 +56,32 @@ public struct DesktopSkillFiles: Sendable {
         return listing.skills
     }
 
+    public struct Preview: Sendable {
+        fileprivate var candidates: [URL]
+        fileprivate var errors: [ListingIssue]
+        public var remaining: Bool { !candidates.isEmpty }
+    }
+
     public func previewList(_ inputRoot: URL, origin: URL) throws -> Listing {
+        var preview = try beginPreview(inputRoot)
+        return try nextPreview(&preview, origin: origin, paged: false)
+    }
+
+    public func beginPreview(_ inputRoot: URL) throws -> Preview {
+        Self.transfers.lock()
+        defer { Self.transfers.unlock() }
         try directory(inputRoot)
         let root = try Self.canonicalDirectory(inputRoot)
         if FileManager.default.fileExists(atPath: root.appendingPathComponent("SKILL.md").path) {
-            return listing([root], origin: origin)
+            return Preview(candidates: [root], errors: [])
         }
-        let children = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-        guard children.count <= 1024 else { throw LocalSessionError.unsafeFiles }
+        guard let iterator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                                           options: [.skipsSubdirectoryDescendants]) else { throw LocalSessionError.unsafeFiles }
+        var children: [URL] = []
+        for case let child as URL in iterator {
+            guard children.count < 1024 else { throw LocalSessionError.unsafeFiles }
+            children.append(child)
+        }
         var candidates: [URL] = []
         var errors: [ListingIssue] = []
         for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
@@ -72,21 +93,34 @@ public struct DesktopSkillFiles: Sendable {
             }
         }
         guard candidates.count <= 128 else { throw LocalSessionError.unsafeFiles }
-        let result = listing(candidates, origin: origin)
-        return Listing(skills: result.skills, errors: errors + result.errors)
+        return Preview(candidates: candidates, errors: errors)
     }
 
-    private func listing(_ candidates: [URL], origin: URL) -> Listing {
+    public func nextPreview(_ preview: inout Preview, origin: URL, paged: Bool = true) throws -> Listing {
+        Self.transfers.lock()
+        defer { Self.transfers.unlock() }
         var skills: [DesktopLocalSkill] = []
-        var errors: [ListingIssue] = []
-        for child in candidates {
-            do { skills.append(try read(child, origin: origin)) }
+        var errors = preview.errors
+        preview.errors.removeAll()
+        var bytes = 0
+        let count = paged ? min(4, preview.candidates.count) : preview.candidates.count
+        for child in preview.candidates.prefix(count) {
+            try Task.checkCancellation()
+            do {
+                let skill = try read(child, origin: origin)
+                bytes += skill.files.reduce(0) { $0 + $1.relativePath.utf8.count + $1.content.utf8.count }
+                guard bytes <= 4 * 1024 * 1024 else { throw DesktopSkillTransferError.largePreview }
+                skills.append(skill)
+            } catch let error as DesktopSkillTransferError { throw error }
             catch { errors.append(.init(name: child.lastPathComponent, message: "This skill contains unsupported files, unsafe paths, or exceeds the transfer limits.")) }
         }
+        preview.candidates.removeFirst(count)
         return Listing(skills: skills, errors: errors)
     }
 
     public func read(_ inputRoot: URL, origin: URL) throws -> DesktopLocalSkill {
+        Self.transfers.lock()
+        defer { Self.transfers.unlock() }
         try directory(inputRoot)
         let root = try Self.canonicalDirectory(inputRoot)
         try directory(root)
@@ -103,7 +137,9 @@ public struct DesktopSkillFiles: Sendable {
             guard values.isRegularFile == true, let size = values.fileSize, size <= 512 * 1024 else { throw LocalSessionError.unsafeFiles }
             bytes += size
             guard bytes <= 512 * 1024, files.count < 128 else { throw LocalSessionError.unsafeFiles }
-            let data = try Data(contentsOf: file)
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let data = try handle.read(upToCount: size + 1) ?? Data()
             guard data.count == size, let content = String(data: data, encoding: .utf8) else { throw LocalSessionError.unsafeFiles }
             let path = String(file.path.dropFirst(root.path.count + 1))
             files.append(.init(relativePath: path, content: content))
@@ -113,7 +149,11 @@ public struct DesktopSkillFiles: Sendable {
         return DesktopLocalSkill(directory: root, name: root.lastPathComponent, files: files.sorted(by: { $0.relativePath < $1.relativePath }), digest: digest, baseline: try baseline(root, origin: origin))
     }
 
-    public func write(root inputRoot: URL, name: String, files: [LocalSessionSkillFile], expectedDigest: String, overwrite: Bool, origin: URL) throws -> DesktopLocalSkill {
+    public func write(root inputRoot: URL, name: String, files: [LocalSessionSkillFile], expectedDigest: String, overwrite: Bool, origin: URL,
+                      requireCurrent: () throws -> Void = {}) throws -> DesktopLocalSkill {
+        Self.transfers.lock()
+        defer { Self.transfers.unlock() }
+        try requireCurrent()
         guard Self.safeName(name) else { throw LocalSessionError.invalidRequest }
         try directory(inputRoot)
         let root = try Self.canonicalDirectory(inputRoot)
@@ -123,7 +163,10 @@ public struct DesktopSkillFiles: Sendable {
         let selectedSkill = FileManager.default.fileExists(atPath: root.appendingPathComponent("SKILL.md").path)
         guard !selectedSkill || name == root.lastPathComponent else { throw DesktopSkillTransferError.collectionFolderRequired }
         let destination = selectedSkill ? root : root.appendingPathComponent(name, isDirectory: true)
+        guard let lock = DesktopMutationLock(destination: destination) else { throw LocalSessionError.staleRequest }
+        defer { withExtendedLifetime(lock) {} }
         let exists = FileManager.default.fileExists(atPath: destination.path)
+        var plannedDigest = digest
         if exists {
             let current = try read(destination, origin: origin)
             guard current.digest == expectedDigest else { throw LocalSessionError.staleRequest }
@@ -131,34 +174,60 @@ public struct DesktopSkillFiles: Sendable {
             var merged = Dictionary(uniqueKeysWithValues: current.files.map { ($0.relativePath, $0) })
             for file in files { merged[file.relativePath] = file }
             let planned = Array(merged.values)
-            try validate(planned, digest: LocalSessionSkill.digest(planned))
+            plannedDigest = LocalSessionSkill.digest(planned)
+            try validate(planned, digest: plannedDigest)
         } else {
             guard expectedDigest.isEmpty else { throw LocalSessionError.staleRequest }
         }
         // Inspect every destination before writing any content. Unrelated files are retained.
         for file in files { try inspectDestination(file.relativePath, root: destination) }
-        if !exists { try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+        // Stage on the same volume. Preserve unrelated files, directories and their metadata.
+        let manager = FileManager.default
+        let scratch = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                      appropriateFor: destination.deletingLastPathComponent(), create: true)
+        defer { try? manager.removeItem(at: scratch) }
+        let stage = scratch.appendingPathComponent(name, isDirectory: true)
+        if exists {
+            try manager.copyItem(at: destination, to: stage)
+        } else {
+            try manager.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
         for file in files {
             let components = file.relativePath.split(separator: "/").map(String.init)
-            var parent = destination
+            var parent = stage
             for component in components.dropLast() {
                 parent.appendPathComponent(component, isDirectory: true)
                 if !FileManager.default.fileExists(atPath: parent.path) { try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
                 try directory(parent)
             }
-            try inspectDestination(file.relativePath, root: destination)
+            try inspectDestination(file.relativePath, root: stage)
             try Data(file.content.utf8).write(to: parent.appendingPathComponent(components.last!), options: .atomic)
         }
+        guard try read(stage, origin: origin).digest == plannedDigest,
+              try Self.canonicalDirectory(root) == root else { throw LocalSessionError.staleRequest }
+        if exists {
+            guard try read(destination, origin: origin).digest == expectedDigest else { throw LocalSessionError.staleRequest }
+        }
+        try requireCurrent()
+        try Task.checkCancellation()
+        // The old directory moves to our private staging path only on successful exchange.
+        let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
+        guard renamex_np(stage.path, destination.path, flags) == 0 else { throw LocalSessionError.unsafeFiles }
         return try read(destination, origin: origin)
     }
 
-    public func saveBaseline(_ value: DesktopSkillBaseline, directory skillDirectory: URL, origin: URL) throws {
+    public func saveBaseline(_ value: DesktopSkillBaseline, directory skillDirectory: URL, origin: URL, requireCurrent: () throws -> Void = {}) throws {
+        Self.transfers.lock()
+        defer { Self.transfers.unlock() }
+        guard let lock = DesktopMutationLock(destination: skillDirectory) else { throw LocalSessionError.staleRequest }
+        defer { withExtendedLifetime(lock) {} }
         guard value.workspaceID.range(of: "^ws_[0-9a-f]{32}$", options: .regularExpression) != nil,
               !value.skillID.isEmpty, value.skillID.utf8.count <= 512,
               !value.configID.isEmpty, value.configID.utf8.count <= 512, value.revision > 0, value.configVersion > 0,
               try read(skillDirectory, origin: origin).digest == value.digest else { throw LocalSessionError.staleRequest }
         try FileManager.default.createDirectory(at: metadataRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try self.directory(metadataRoot)
+        try requireCurrent()
         try JSONEncoder().encode(value).write(to: metadataURL(skillDirectory, origin: origin), options: .atomic)
     }
 

@@ -135,6 +135,7 @@ actor DesktopControlGatewayConnection {
             throw DesktopControlGatewayConnectionError.invalidURL
         }
         var request = URLRequest(url: installation.gatewayWebsocketURL, timeoutInterval: 15)
+        request.setValue("1", forHTTPHeaderField: "X-Desktop-Control-Managed-Version")
         request.setValue(installation.installationID, forHTTPHeaderField: "X-Desktop-Control-Installation-ID")
         request.setValue("Bearer \(installation.machineCredential)", forHTTPHeaderField: "Authorization")
         let task = session.webSocketTask(with: request)
@@ -540,7 +541,8 @@ actor DesktopControlGatewayConnection {
     }
 
     static func validCommand(_ frame: DesktopControlFrame, installationID: String) -> Bool {
-        guard let target = frame.target, let requestID = frame.requestID, !requestID.isEmpty,
+        guard frame.managedVersion == nil || frame.managedVersion == 1,
+              let target = frame.target, let requestID = frame.requestID, !requestID.isEmpty,
               target.installationID == installationID,
               !target.workspaceID.isEmpty, !target.configID.isEmpty, frame.arguments != nil,
               frame.deadlineAt != nil else { return false }

@@ -78,21 +78,21 @@ import Testing
         let action = try #require(DesktopMenuRelayAction(relayEnabled: true, relayPaused: false, hasError: true,
                                                        hasTrustedConfiguration: true, environmentSwitchPending: false,
                                                        activelyControlling: state.activity != nil))
-        #expect(action.title == "Stop PersonaStack Control")
+        #expect(action.title == "Stop Desktop Control")
         #expect(action.isEnabled)
     }
 
     @Test func cleanupDoesNotClaimControlStoppedSuccessfully() {
         let pending = DesktopControlPresentation(enabled: true, paused: true, connected: true, readiness: "paused", cleanupPending: true)
-        #expect(pending.message == "Stopping remote control…")
+        #expect(pending.message == "Stopping Desktop Control…")
         let failed = DesktopControlPresentation(enabled: true, paused: true, connected: true, readiness: "paused", cleanupFailed: true)
         #expect(failed.state == .needsAttention)
-        #expect(failed.message.contains("Cleanup needs attention"))
+        #expect(failed.message == "Desktop Control cleanup needs attention.")
     }
 
     @Test func disconnectedPauseDoesNotClaimAnActiveConnection() {
         let state = DesktopControlPresentation(enabled: true, paused: true, connected: false, readiness: "paused")
-        #expect(state.message == "Remote control paused. Disconnected.")
+        #expect(state.message == "Desktop Control paused. Disconnected.")
     }
 
     @Test func categoriesNeverUseRemoteArgumentsOrUnknownOperationText() {
@@ -112,7 +112,7 @@ import Testing
     }
 
     static func report() -> DesktopControlDiagnosticReport {
-        .init(appVersion: "0.1.0", driverVersion: "0.29.1", state: .ready, connected: true,
+        .init(appVersion: "0.1.0", driverVersion: "0.91.1", state: .ready, connected: true,
               lastConnection: nil, guiReady: true, nativeReady: true, session: .unlocked,
               login: .enabled, reconnectPending: false, cleanupPending: false,
               resources: .init(activeProcesses: 2, openFileHandles: 1, bufferedOutputBytes: 32, outputGapsTotal: 0))

@@ -734,3 +734,55 @@ private func legacyInstallationData(gateway: String) throws -> Data {
     #expect(keychain.reads.allSatisfy { $0.interaction == .forbidden })
     #expect(keychain.reads.map(\.account) == [store.account, "installation:" + configuration.appOrigin])
 }
+
+@Test func relayRetriesRespectServerDeadlineAndPermanentFailures() throws {
+    let now = ContinuousClock.now
+    let response = try #require(HTTPURLResponse(url: URL(string: "https://example.invalid/ready")!,
+        statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "90"]))
+    var retry = RelayRetryWindow()
+    let firstFailure = retry.fail(RelayHTTPFailure(response), now: now)
+    #expect(firstFailure)
+    retry.wake()
+    #expect(!retry.allows(now.advanced(by: .seconds(89))))
+    #expect(retry.allows(now.advanced(by: .seconds(90))))
+    let repeatedFailure = retry.fail(DesktopControlGatewayConnectionError.upgradeRequired, now: now)
+    #expect(!repeatedFailure)
+    retry.wake()
+    #expect(!retry.allows(now.advanced(by: .seconds(3600))))
+    var transient = RelayRetryWindow()
+    let firstTimeout = transient.fail(URLError(.timedOut), now: now)
+    #expect(firstTimeout)
+    #expect(!transient.allows(now.advanced(by: .seconds(4))))
+    #expect(transient.allows(now.advanced(by: .seconds(7))))
+    let secondTimeout = transient.fail(URLError(.timedOut), now: now.advanced(by: .seconds(7)))
+    #expect(!secondTimeout)
+    #expect(!transient.allows(now.advanced(by: .seconds(16))))
+}
+
+private final class ChunkedControlFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(repeating: 42, count: 1024))
+        if url.path == "/overflow" { client?.urlProtocol(self, didLoad: Data([1])) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@Test func controlReadsBoundChunkedResponsesWithoutContentLength() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [ChunkedControlFixture.self]
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
+    let base = URL(string: "https://example.invalid")!
+    let (data, _) = try await session.boundedControlResponse(for: URLRequest(url: base), limit: 1024)
+    #expect(data.count == 1024)
+    do {
+        _ = try await session.boundedControlResponse(for: URLRequest(url: base.appendingPathComponent("overflow")), limit: 1024)
+        Issue.record("An oversized response must fail")
+    } catch let error as URLError { #expect(error.code == .dataLengthExceedsMaximum) }
+}

@@ -342,7 +342,7 @@ struct KeychainDesktopControlCredentialStore: DesktopControlCredentialStoring {
         (try? credentialContext().account) ?? "installation:invalid"
     }
 
-    init(service: String = "ai.personastack.desktop-control", appURL: URL? = nil,
+    init(service: String = DesktopBuild.bundleID + "-control", appURL: URL? = nil,
          configuration: DesktopEnvironmentConfiguration? = nil,
          configurationProvider: (@Sendable () -> DesktopEnvironmentConfiguration)? = nil,
          keychain: any DesktopControlKeychainAccess = SystemDesktopControlKeychainAccess()) {
@@ -463,11 +463,37 @@ struct KeychainDesktopControlCredentialStore: DesktopControlCredentialStoring {
 
 protocol DesktopControlEnrollmentTransport: Sendable {
     func post(url: URL, body: Data, bearer: String?) async throws -> (Data, Int)
+    func relayState(url: URL, body: Data, bearer: String) async throws -> (Data, Int)
+}
+
+extension DesktopControlEnrollmentTransport {
+    func relayState(url: URL, body: Data, bearer: String) async throws -> (Data, Int) {
+        try await post(url: url, body: body, bearer: bearer)
+    }
 }
 
 protocol DesktopControlRelayStateReading: Sendable {
     // Preserve each family's authority. The shared OR is insufficient for CUA lifecycle.
     func configurationState(installation: DesktopControlInstallation, appURL: URL) async throws -> DesktopControlConfigurationState
+}
+
+struct RelayHTTPFailure: Error {
+    let status: Int
+    let retryAfter: TimeInterval?
+
+    init(_ response: HTTPURLResponse) {
+        status = response.statusCode
+        let value = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) ?? ""
+        if let seconds = UInt(value) {
+            retryAfter = min(3600, TimeInterval(seconds))
+        } else if !value.isEmpty {
+            let parser = DateFormatter()
+            parser.locale = Locale(identifier: "en_US_POSIX")
+            parser.timeZone = TimeZone(secondsFromGMT: 0)
+            parser.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            retryAfter = parser.date(from: value).map { min(3600, max(0, $0.timeIntervalSinceNow)) }
+        } else { retryAfter = nil }
+    }
 }
 
 actor URLSessionDesktopControlEnrollmentTransport: DesktopControlEnrollmentTransport {
@@ -478,6 +504,14 @@ actor URLSessionDesktopControlEnrollmentTransport: DesktopControlEnrollmentTrans
     }
 
     func post(url: URL, body: Data, bearer: String?) async throws -> (Data, Int) {
+        try await send(url: url, body: body, bearer: bearer, stateRead: false)
+    }
+
+    func relayState(url: URL, body: Data, bearer: String) async throws -> (Data, Int) {
+        try await send(url: url, body: body, bearer: bearer, stateRead: true)
+    }
+
+    private func send(url: URL, body: Data, bearer: String?, stateRead: Bool) async throws -> (Data, Int) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -485,7 +519,9 @@ actor URLSessionDesktopControlEnrollmentTransport: DesktopControlEnrollmentTrans
         if let bearer {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
-        let (data, response) = try await session.data(for: request)
+        let limit = stateRead ? 1024 : (url.path.hasSuffix("/enroll") ? 4096 : 0)
+        let (data, response) = try await session.boundedControlResponse(for: request, limit: limit, statusOnlyOnError: true)
+        if stateRead, let http = response as? HTTPURLResponse, http.statusCode != 200 { throw RelayHTTPFailure(http) }
         guard let response = response as? HTTPURLResponse else { return (Data(), 0) }
         return (data, response.statusCode)
     }
@@ -553,7 +589,7 @@ actor DesktopControlEnrollmentClient: DesktopControlRelayStateReading {
             "validate_only": true,
             "relay_state_only": true,
         ])
-        let (data, status) = try await transport.post(url: endpoint, body: body, bearer: installation.machineCredential)
+        let (data, status) = try await transport.relayState(url: endpoint, body: body, bearer: installation.machineCredential)
         guard status == 200, data.count <= 1024 else {
             throw DesktopControlEnrollmentError.invalidResponse
         }

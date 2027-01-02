@@ -29,26 +29,40 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply, Obse
     private let probe: @Sendable (LocalSessionHarness) throws -> LocalSessionHarnessProbe
     private let preflight: @Sendable (LocalSessionHarness, LocalSessionHarnessProbe) throws -> Void
     private let install: @Sendable (LocalSessionBundle, URL, UUID, LocalSessionHarnessProbe) throws -> LocalSessionInstalledFiles
-    private let storeCredential: @Sendable (LocalSessionBundle, URL) throws -> Void
     private let revokeCredential: @Sendable (String) async throws -> Void
     private let removeFiles: @Sendable (String, LocalSessionHarness, LocalSessionHarnessProbe, URL) throws -> Void
-    private let removeCredential: @Sendable (String) throws -> Void
     private let validateMCP: @Sendable (URL) async throws -> Void
 
     init(preferences: UserDefaults = .standard,
          probe: @escaping @Sendable (LocalSessionHarness) throws -> LocalSessionHarnessProbe = { try LocalSessionProbe.inspect($0) },
          preflight: @escaping @Sendable (LocalSessionHarness, LocalSessionHarnessProbe) throws -> Void = LocalSessionManager.preflightFiles,
-         install: @escaping @Sendable (LocalSessionBundle, URL, UUID, LocalSessionHarnessProbe) throws -> LocalSessionInstalledFiles = LocalSessionManager.installFiles,
+         install: (@Sendable (LocalSessionBundle, URL, UUID, LocalSessionHarnessProbe) throws -> LocalSessionInstalledFiles)? = nil,
          validateMCP: @escaping @Sendable (URL) async throws -> Void = { _ in },
          storeCredential: @escaping @Sendable (LocalSessionBundle, URL) throws -> Void = LocalSessionManager.saveCredential,
          revokeCredential: @escaping @Sendable (String) async throws -> Void = LocalSessionManager.revokeConnection,
-         removeFiles: @escaping @Sendable (String, LocalSessionHarness, LocalSessionHarnessProbe, URL) throws -> Void = { id, harness, probe, appURL in
-             try LocalSessionFiles().remove(id, harness: harness, probe: probe, appURL: appURL)
-         },
+         removeFiles: (@Sendable (String, LocalSessionHarness, LocalSessionHarnessProbe, URL) throws -> Void)? = nil,
          removeCredential: @escaping @Sendable (String) throws -> Void = { try HarnessActivityKeychain().remove($0) }) {
-        self.storeCredential = storeCredential; self.revokeCredential = revokeCredential
-        self.removeFiles = removeFiles; self.removeCredential = removeCredential
-        self.preferences = preferences; self.probe = probe; self.preflight = preflight; self.install = install; self.validateMCP = validateMCP
+        self.revokeCredential = revokeCredential
+        self.removeFiles = { id, harness, probe, url in
+            if let removeFiles {
+                try removeFiles(id, harness, probe, url)
+                try removeCredential(id)
+            } else {
+                try LocalSessionFiles().remove(id, harness: harness, probe: probe, appURL: url,
+                                               afterRevocation: { try removeCredential(id) })
+            }
+        }
+        self.install = { bundle, url, id, probe in
+            if let install {
+                let result = try install(bundle, url, id, probe)
+                try storeCredential(bundle, url)
+                return result
+            }
+            return try LocalSessionFiles().configure(bundle: bundle, appURL: url, home: probe.home,
+                profile: probe.profile, sessionID: id, executable: probe.executable, loginShell: probe.shell,
+                harnessEnvironment: probe.environment, commitCredential: { try storeCredential(bundle, url) })
+        }
+        self.preferences = preferences; self.probe = probe; self.preflight = preflight; self.validateMCP = validateMCP
         super.init()
     }
 
@@ -152,6 +166,7 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply, Obse
         let targets = try await Task.detached { LocalSessionProbe.profiles(harness, current: try probe(harness)) }.value
         try requireCurrent(page, scope: scope, generation: generation)
         let previous = page.profiles[harness] ?? [:]
+        guard !targets.isEmpty else { throw LocalSessionError.unsafeFiles }
         var choices: [UUID: LocalSessionProfileTarget] = [:]
         var values: [[String: String]] = []
         for target in targets {
@@ -192,14 +207,28 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply, Obse
         try await Task.detached { try LocalSessionFiles().validateRemoval(id.uuidString.lowercased(), harness: harness, probe: installation, appURL: appURL) }.value
         try requireCurrent(page, scope: scope, generation: generation)
         if let legacy = try await Task.detached(operation: { try LocalSessionFiles().legacyCredential(id.uuidString.lowercased(), harness: harness, probe: installation, appURL: appURL) }).value {
+            try requireCurrent(page, scope: scope, generation: generation)
             try await HarnessActivityReporter.revoke(legacy)
-        } else { try await revokeCredential(id.uuidString.lowercased()) }
+        } else {
+            let recorded = try await Task.detached {
+                try LocalSessionFiles().revocationRecorded(id.uuidString.lowercased(), harness: harness, probe: installation, appURL: appURL)
+            }.value
+            try requireCurrent(page, scope: scope, generation: generation)
+            if !recorded {
+                try await revokeCredential(id.uuidString.lowercased())
+                // Keep a successful remote revocation retryable even if the page disappears.
+                try await Task.detached {
+                    try LocalSessionFiles().recordRevocation(id.uuidString.lowercased(), harness: harness, probe: installation, appURL: appURL)
+                }.value
+            }
+        }
         try requireCurrent(page, scope: scope, generation: generation)
         let current = try await self.installation(harness, page: page)
+        try requireCurrent(page, scope: scope, generation: generation)
         guard current.profile == installation.profile, current.executable == installation.executable else { throw LocalSessionError.staleRequest }
         let removeFiles = self.removeFiles
         try await Task.detached { try removeFiles(id.uuidString.lowercased(), harness, installation, appURL) }.value
-        try removeCredential(id.uuidString.lowercased())
+        try requireCurrent(page, scope: scope, generation: generation)
         return ["ok": true]
     }
 
@@ -244,9 +273,7 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply, Obse
         let install = self.install
         let appURL = page.appURL
         logger.notice("local session configure plugin installation started")
-        let credentialStore = self.storeCredential
         let installTask = Task.detached {
-            try credentialStore(bundle, appURL)
             return try install(bundle, appURL, UUID(), installation)
         }
         let installID = UUID()
@@ -267,11 +294,6 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply, Obse
         try await HarnessActivityReporter.revoke(credential)
     }
 
-    nonisolated private static func installFiles(_ bundle: LocalSessionBundle, appURL: URL, id: UUID, installation: LocalSessionHarnessProbe) throws -> LocalSessionInstalledFiles {
-        return try LocalSessionFiles().configure(bundle: bundle, appURL: appURL, home: installation.home,
-            profile: installation.profile, sessionID: id, executable: installation.executable, loginShell: installation.shell, harnessEnvironment: installation.environment)
-    }
-
     nonisolated private static func preflightFiles(_ harness: LocalSessionHarness, installation: LocalSessionHarnessProbe) throws {
         try LocalSessionFiles().preflight(harness, probe: installation)
     }
@@ -284,7 +306,8 @@ final class LocalSessionManager: NSObject, WKScriptMessageHandlerWithReply, Obse
         let probe = self.probe
         let targets = try await Task.detached { LocalSessionProbe.profiles(harness, current: try probe(harness)) }.value
         try requireCurrent(page, scope: scope, generation: generation)
-        guard let selected else { return targets[0].installation }
+        guard let first = targets.first else { throw LocalSessionError.unsafeFiles }
+        guard let selected else { return first.installation }
         guard let current = targets.first(where: { Self.sameProfile($0, selected) && (!selected.directoryExists || $0.directoryExists) }) else { throw LocalSessionError.staleRequest }
         return current.installation
     }

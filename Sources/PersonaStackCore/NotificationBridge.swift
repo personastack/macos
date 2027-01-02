@@ -1,6 +1,45 @@
 import Foundation
 
 public enum NotificationBridge {
+    public struct Mention {
+        public let reference: String
+        public let info: [String: String]
+        public var identifier: String { "personastack-mention-" + reference }
+
+        private static let selectors = ["stack_id", "workspace_id", "account_id", "mention_ref"]
+
+        private init?(selectors: [String: String], appURL: URL) {
+            guard selectors.count == Self.selectors.count,
+                  Self.selectors.dropLast().allSatisfy({ ChatWindowCommand.validPersonaID(selectors[$0] ?? "") }),
+                  let ref = selectors["mention_ref"], ref.utf8.count == 64,
+                  ref.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  let origin = NotificationBridge.appOrigin(appURL) else { return nil }
+            reference = ref
+            var metadata = selectors
+            metadata["app_origin"] = origin
+            info = metadata
+        }
+
+        public init?(body: Any, appURL: URL) {
+            guard var payload = body as? [String: String],
+                  payload.removeValue(forKey: "version") == "1",
+                  payload.removeValue(forKey: "event") == "stack_stream_mention" else { return nil }
+            self.init(selectors: payload, appURL: appURL)
+        }
+
+        public static func destination(identifier: String, info: [AnyHashable: Any], appURL: URL) -> URL? {
+            guard var selectors = info as? [String: String],
+                  let origin = selectors.removeValue(forKey: "app_origin"),
+                  let mention = Mention(selectors: selectors, appURL: appURL),
+                  mention.info["app_origin"] == origin, mention.identifier == identifier,
+                  var parts = URLComponents(url: appURL, resolvingAgainstBaseURL: false) else { return nil }
+            parts.path = "/user/stacks/settings"
+            parts.queryItems = Self.selectors.map { URLQueryItem(name: $0, value: selectors[$0]) }
+            parts.fragment = nil
+            return parts.url
+        }
+    }
+
     public struct Presentation {
         public let personaID: String
         public let personaName: String
@@ -36,15 +75,19 @@ public enum NotificationBridge {
             && !value.unicodeScalars.contains(where: { $0.value < 0x20 || (0x7f...0x9f).contains($0.value) })
     }
 
-    public static func notificationInfo(_ body: Any, appURL: URL) -> [String: String]? {
-        guard isNewConcernEvent(body), let payload = body as? [String: Any],
-              var origin = URLComponents(url: appURL, resolvingAgainstBaseURL: false),
+    private static func appOrigin(_ appURL: URL) -> String? {
+        guard var origin = URLComponents(url: appURL, resolvingAgainstBaseURL: false),
               origin.user == nil, origin.password == nil else { return nil }
         origin.path = ""
         origin.query = nil
         origin.fragment = nil
-        guard let originURL = origin.url else { return nil }
-        var info = ["app_origin": originURL.absoluteString]
+        return origin.url?.absoluteString
+    }
+
+    public static func notificationInfo(_ body: Any, appURL: URL) -> [String: String]? {
+        guard isNewConcernEvent(body), let payload = body as? [String: Any],
+              let origin = appOrigin(appURL) else { return nil }
+        var info = ["app_origin": origin]
         if let ids = navigationIDs(payload) {
             info["concern_id"] = ids.concern
             info["workspace_id"] = ids.workspace

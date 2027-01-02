@@ -125,6 +125,7 @@ public struct DesktopControlFrame: Codable, Equatable, Sendable {
     public let readiness: String?
     public let diagnosticsSupported: Bool?
     public let diagnostics: DesktopControlDiagnostics?
+    public let managedVersion: Int?
     public let imessageProtocolVersion: Int?
     public let imessage: IMessageGatewayPayload?
 
@@ -134,7 +135,7 @@ public struct DesktopControlFrame: Codable, Equatable, Sendable {
                 streamID: String? = nil, sequence: UInt64? = nil, streamChannel: String? = nil,
                 streamData: Data? = nil, lastHeartbeat: Date? = nil, readiness: String? = nil,
                 diagnosticsSupported: Bool? = nil, diagnostics: DesktopControlDiagnostics? = nil,
-                imessageProtocolVersion: Int? = nil, imessage: IMessageGatewayPayload? = nil) {
+                managedVersion: Int? = nil, imessageProtocolVersion: Int? = nil, imessage: IMessageGatewayPayload? = nil) {
         self.version = version
         self.type = type
         self.requestID = requestID
@@ -153,6 +154,7 @@ public struct DesktopControlFrame: Codable, Equatable, Sendable {
         self.readiness = readiness
         self.diagnosticsSupported = diagnosticsSupported
         self.diagnostics = diagnostics
+        self.managedVersion = managedVersion
         self.imessageProtocolVersion = imessageProtocolVersion == 0 ? nil : imessageProtocolVersion
         self.imessage = imessage
     }
@@ -184,6 +186,7 @@ public struct DesktopControlFrame: Codable, Equatable, Sendable {
             readiness: try c.decodeIfPresent(String.self, forKey: .readiness),
             diagnosticsSupported: try c.decodeIfPresent(Bool.self, forKey: .diagnosticsSupported),
             diagnostics: try c.decodeIfPresent(DesktopControlDiagnostics.self, forKey: .diagnostics),
+            managedVersion: try c.decodeIfPresent(Int.self, forKey: .managedVersion),
             imessageProtocolVersion: try c.decodeIfPresent(Int.self, forKey: .imessageProtocolVersion),
             imessage: try c.decodeIfPresent(IMessageGatewayPayload.self, forKey: .imessage))
     }
@@ -215,6 +218,7 @@ public struct DesktopControlFrame: Codable, Equatable, Sendable {
         try c.encodeIfPresent(readiness, forKey: .readiness)
         try c.encodeIfPresent(diagnosticsSupported, forKey: .diagnosticsSupported)
         try c.encodeIfPresent(diagnostics, forKey: .diagnostics)
+        try c.encodeIfPresent(managedVersion, forKey: .managedVersion)
         try c.encodeIfPresent(imessageProtocolVersion, forKey: .imessageProtocolVersion)
     }
 
@@ -237,6 +241,7 @@ public struct DesktopControlFrame: Codable, Equatable, Sendable {
         case readiness
         case diagnosticsSupported = "diagnostics_supported"
         case diagnostics
+        case managedVersion = "managed_version"
         case imessageProtocolVersion = "imessage_protocol_version"
         case imessage
     }

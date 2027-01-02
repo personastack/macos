@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/personastack/agent-gateway/pkg/externalagentprotocol"
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 	"github.com/personastack/macos/agent-bridge/internal/hermessetup"
 	connectorruntime "github.com/personastack/macos/agent-bridge/internal/runtime"
 )
@@ -157,7 +158,19 @@ func DiscoverAt(home, username string, uid, gid int, kind connectorruntime.Adapt
 		}
 		profiles = append(profiles, profile)
 	}
-	sort.Slice(profiles, func(i, j int) bool { return profiles[i].Label < profiles[j].Label })
+	// Named profiles use the native shared Hermes host or the selected
+	// OpenClaw gateway. Prefer an existing dev profile without creating one.
+	dev := buildinfo.Current() == buildinfo.Dev
+	sort.Slice(profiles, func(i, j int) bool {
+		if dev {
+			left := strings.EqualFold(profiles[i].Resolved.ProfileName, "dev")
+			right := strings.EqualFold(profiles[j].Resolved.ProfileName, "dev")
+			if left != right {
+				return left
+			}
+		}
+		return profiles[i].Label < profiles[j].Label
+	})
 	return profiles, warnings
 }
 func Discover(kind connectorruntime.AdapterKind, seeds ...string) (externalagentprotocol.TargetInventoryPayload, []error) {

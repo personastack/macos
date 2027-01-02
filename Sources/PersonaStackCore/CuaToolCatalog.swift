@@ -27,12 +27,12 @@ public enum CuaToolCatalog {
     /// An installed app always uses its packaged Resources, never a build path.
     static func catalogURL(application: Bundle = .main,
                            developmentResource: () -> URL? = {
-                               Bundle.module.url(forResource: "cua-tools-0.29.1", withExtension: "json")
+                               Bundle.module.url(forResource: "cua-tools-0.91.1", withExtension: "json")
                            }) -> URL? {
         guard application.bundleURL.pathExtension == "app" else { return developmentResource() }
         guard let location = application.resourceURL?.appendingPathComponent("PersonaStackDesktop_PersonaStackCore.bundle"),
               let resources = Bundle(url: location) else { return nil }
-        return resources.url(forResource: "cua-tools-0.29.1", withExtension: "json")
+        return resources.url(forResource: "cua-tools-0.91.1", withExtension: "json")
     }
 
     public static var names: Set<String> { Set(manifest?.tools.keys.map { $0 } ?? []) }
@@ -60,7 +60,10 @@ public enum CuaToolCatalog {
     private static func hasReservedFields(_ value: DesktopControlJSONValue) -> Bool {
         switch value {
         case .object(let fields):
-            return fields.contains { $0.key.hasPrefix("_") || hasReservedFields($0.value) }
+            return fields.contains {
+                $0.key.hasPrefix("_") || ["locked_input", "debug_image_out", "screenshot_out_file"].contains($0.key)
+                    || hasReservedFields($0.value)
+            }
         case .array(let values): return values.contains(where: hasReservedFields)
         default: return false
         }

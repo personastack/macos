@@ -3,23 +3,45 @@ set -eu
 
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 app_only=0
+dev=0
 case "$#:${1-}" in
   0:) ;;
   1:--app-only) app_only=1 ;;
-  *) printf '%s\n' 'usage: package-macos.sh [--app-only]' >&2; exit 2 ;;
+  1:--dev) dev=1; app_only=1 ;;
+  *) printf '%s\n' 'usage: package-macos.sh [--app-only | --dev]' >&2; exit 2 ;;
 esac
 version=${VERSION:-0.1.0}
 configuration=${CONFIGURATION:-release}
-default_url=${PERSONASTACK_DEFAULT_URL:?Set PERSONASTACK_DEFAULT_URL to the PersonaStack environment URL for this build}
-signing_identity=${PERSONASTACK_CODESIGN_IDENTITY:?Set PERSONASTACK_CODESIGN_IDENTITY to the pinned certificate-backed signing identity}
-signing_keychain=${PERSONASTACK_CODESIGN_KEYCHAIN:?Set PERSONASTACK_CODESIGN_KEYCHAIN to the release signing keychain}
-sparkle_public_key=${PERSONASTACK_SPARKLE_PUBLIC_ED_KEY:-}
+if [ "$dev" = 1 ]; then
+  # SwiftUI macros require the full Xcode toolchain. Honor an explicit override.
+  if [ -z "${DEVELOPER_DIR:-}" ] && [ "$(xcode-select -p)" = /Library/Developer/CommandLineTools ] && [ -d /Applications/Xcode.app/Contents/Developer ]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  fi
+  bundle_dir="$root_dir/build/PersonaStack Dev.app"
+  helper_root="$root_dir/build/dev"
+  arm64_build_dir="$root_dir/build/swift-arm64-dev"
+  dependencies="$arm64_build_dir"
+  icon="$root_dir/build/dev/AppIcon.icns"
+  sparkle_public_key=
+else
+  bundle_dir="$root_dir/build/PersonaStack.app"
+  helper_root="$root_dir/build"
+  arm64_build_dir="$root_dir/build/swift-arm64"
+  dependencies="$root_dir/.build"
+  icon="$root_dir/Resources/AppIcon.icns"
+  default_url=https://my.personastack.ai/user/personas
+  if [ "${PERSONASTACK_DEFAULT_URL:-$default_url}" != "$default_url" ]; then
+    echo "Production requires $default_url. Use --dev for LAN." >&2
+    exit 2
+  fi
+  signing_identity=${PERSONASTACK_CODESIGN_IDENTITY:?Set PERSONASTACK_CODESIGN_IDENTITY to the pinned certificate-backed signing identity}
+  signing_keychain=${PERSONASTACK_CODESIGN_KEYCHAIN:?Set PERSONASTACK_CODESIGN_KEYCHAIN to the release signing keychain}
+  sparkle_public_key=${PERSONASTACK_SPARKLE_PUBLIC_ED_KEY:-}
+fi
 artifact_dir="$root_dir/artifacts"
-bundle_dir="$root_dir/build/PersonaStack.app"
 staging_dir="$root_dir/build/dmg-root"
 rw_dmg="$root_dir/build/PersonaStack-$version-rw.dmg"
-arm64_build_dir="$root_dir/build/swift-arm64"
-agent_bridge_build_dir="$root_dir/build/agent-bridge"
+agent_bridge_build_dir="$helper_root/agent-bridge"
 
 case "$configuration" in
   release) product_configuration=Release ;;
@@ -31,7 +53,7 @@ if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
   printf '%s\n' "Stable release version must use numeric major.minor.patch: $version" >&2
   exit 2
 fi
-if [ "$signing_identity" = '-' ]; then
+if [ "$dev" = 0 ] && [ "${signing_identity:-}" = '-' ]; then
   printf '%s\n' 'Ad-hoc signatures cannot preserve macOS permission identity across updates.' >&2
   exit 2
 fi
@@ -44,41 +66,56 @@ if [ -n "$sparkle_public_key" ] && ! python3 -c 'import base64,sys; assert len(b
   exit 2
 fi
 
-"$root_dir/scripts/build-icon.sh"
-swift run --package-path "$root_dir" --triple arm64-apple-macosx14.0 PersonaStackPolicyCheck
+if [ "$dev" = 1 ]; then
+  "$root_dir/scripts/build-icon.sh" --dev
+else
+  "$root_dir/scripts/build-icon.sh"
+  swift run --package-path "$root_dir" --triple arm64-apple-macosx14.0 PersonaStackPolicyCheck
+fi
 if [ "${CLEAN_BUILD:-1}" = 1 ]; then
   rm -rf "$arm64_build_dir"
 fi
-swift build --package-path "$root_dir" --scratch-path "$arm64_build_dir" --triple arm64-apple-macosx14.0 -c "$configuration"
-sh "$root_dir/scripts/build-agent-bridge.sh" "$agent_bridge_build_dir" "$version"
-arm64_product_dir=$(swift build --package-path "$root_dir" --scratch-path "$arm64_build_dir" --triple arm64-apple-macosx14.0 -c "$configuration" --show-bin-path)
+build_swift() {
+  swift build --package-path "$root_dir" --scratch-path "$arm64_build_dir" --triple arm64-apple-macosx14.0 -c "$configuration" "$@"
+}
+build_swift
+if [ "$dev" = 1 ]; then
+  sh "$root_dir/scripts/build-agent-bridge.sh" "$agent_bridge_build_dir" "$version" --dev
+else
+  sh "$root_dir/scripts/build-agent-bridge.sh" "$agent_bridge_build_dir" "$version"
+fi
+arm64_product_dir=$(build_swift --show-bin-path)
 arm64_binary="$arm64_product_dir/PersonaStack"
 test -x "$arm64_binary"
 
-rm -rf "$bundle_dir" "$staging_dir" "$rw_dmg"
-mkdir -p "$bundle_dir/Contents/MacOS" "$bundle_dir/Contents/Resources" "$bundle_dir/Contents/Frameworks" \
-  "$bundle_dir/Contents/Library/LaunchAgents" "$staging_dir"
+rm -rf "$bundle_dir"
+mkdir -p "$bundle_dir/Contents/MacOS" "$bundle_dir/Contents/Resources" "$bundle_dir/Contents/Frameworks"
 cp "$arm64_binary" "$bundle_dir/Contents/MacOS/PersonaStack"
-cp "$(dirname "$arm64_binary")/PersonaStackHarnessHook" "$bundle_dir/Contents/MacOS/PersonaStackHarnessHook"
+mkdir -p "$bundle_dir/Contents/Library/LaunchAgents"
+cp "$arm64_product_dir/PersonaStackHarnessHook" "$bundle_dir/Contents/MacOS/PersonaStackHarnessHook"
 chmod 755 "$bundle_dir/Contents/MacOS/PersonaStackHarnessHook"
 cp "$agent_bridge_build_dir/PersonaStackAgentBridge" "$bundle_dir/Contents/MacOS/PersonaStackAgentBridge"
 python3 "$root_dir/scripts/lima_runtime.py" prepare "$bundle_dir"
-python3 "$root_dir/third_party/imsg/bundle.py" --app-bundle "$bundle_dir" --build-root "$root_dir/build/imsg-provider"
-if [ "$configuration" = release ] && [ "$app_only" = 0 ]; then
-  : "${PERSONASTACK_INSTALLER_SIGNING_IDENTITY:?Developer ID Installer identity is required for the main installer}"
+python3 "$root_dir/third_party/imsg/bundle.py" --app-bundle "$bundle_dir" --build-root "$helper_root/imsg-provider"
+if [ "$dev" = 0 ]; then
+  rm -rf "$staging_dir" "$rw_dmg"
+  mkdir -p "$staging_dir"
+  if [ "$configuration" = release ] && [ "$app_only" = 0 ]; then
+    : "${PERSONASTACK_INSTALLER_SIGNING_IDENTITY:?Developer ID Installer identity is required for the main installer}"
+  fi
+  cp "$root_dir/Resources/LaunchAgents/ai.personastack.desktop.crash-recovery.plist" \
+    "$bundle_dir/Contents/Library/LaunchAgents/ai.personastack.desktop.crash-recovery.plist"
+  cp "$root_dir/Resources/LaunchAgents/ai.personastack.desktop.agent-bridge.plist" \
+    "$bundle_dir/Contents/Library/LaunchAgents/ai.personastack.desktop.agent-bridge.plist"
 fi
 cp "$root_dir/Resources/Info.plist" "$bundle_dir/Contents/Info.plist"
-cp "$root_dir/Resources/AppIcon.icns" "$bundle_dir/Contents/Resources/AppIcon.icns"
+cp "$icon" "$bundle_dir/Contents/Resources/AppIcon.icns"
 cp "$root_dir/Resources/MenuBarIcon.png" "$bundle_dir/Contents/Resources/MenuBarIcon.png"
 cp "$root_dir/Resources/ReleaseSigningCertificate.der" "$bundle_dir/Contents/Resources/ReleaseSigningCertificate.der"
 ditto "$(dirname "$arm64_binary")/PersonaStackDesktop_PersonaStackCore.bundle" \
   "$bundle_dir/Contents/Resources/PersonaStackDesktop_PersonaStackCore.bundle"
-cp "$root_dir/Resources/LaunchAgents/ai.personastack.desktop.crash-recovery.plist" \
-  "$bundle_dir/Contents/Library/LaunchAgents/ai.personastack.desktop.crash-recovery.plist"
-cp "$root_dir/Resources/LaunchAgents/ai.personastack.desktop.agent-bridge.plist" \
-  "$bundle_dir/Contents/Library/LaunchAgents/ai.personastack.desktop.agent-bridge.plist"
-cp "$root_dir/.build/checkouts/Sparkle/LICENSE" "$bundle_dir/Contents/Resources/Sparkle-LICENSE.txt"
-sparkle_framework="$root_dir/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+cp "$dependencies/checkouts/Sparkle/LICENSE" "$bundle_dir/Contents/Resources/Sparkle-LICENSE.txt"
+sparkle_framework="$dependencies/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
 if [ ! -d "$sparkle_framework" ]; then
   printf '%s\n' 'Sparkle framework artifact is missing. Run swift package resolve first.' >&2
   exit 1
@@ -87,6 +124,29 @@ ditto "$sparkle_framework" "$bundle_dir/Contents/Frameworks/Sparkle.framework"
 chmod 755 "$bundle_dir/Contents/MacOS/PersonaStack"
 plutil -replace CFBundleShortVersionString -string "$version" "$bundle_dir/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$bundle_dir/Contents/Info.plist"
+if [ "$dev" = 1 ]; then
+  python3 - "$bundle_dir/Contents/Info.plist" "$root_dir/Resources/LaunchAgents" <<'PYTHON'
+import pathlib, plistlib, sys
+path = pathlib.Path(sys.argv[1])
+info = plistlib.loads(path.read_bytes())
+for key in list(info):
+    if key.startswith("SU") or key in ("CFBundleURLTypes", "NSUserActivityTypes"):
+        del info[key]
+info.update(CFBundleName="PersonaStack Dev", CFBundleDisplayName="PersonaStack Dev",
+            CFBundleIdentifier="ai.personastack.desktop.dev", SUEnableAutomaticChecks=False,
+            PersonaStackDefaultURL="https://personastack.ericgreer.info/user/personas")
+path.write_bytes(plistlib.dumps(info))
+for role in ("crash-recovery", "agent-bridge"):
+    source = pathlib.Path(sys.argv[2]) / f"ai.personastack.desktop.{role}.plist"
+    agent = plistlib.loads(source.read_bytes())
+    agent["Label"] = f"{info['CFBundleIdentifier']}.{role}"
+    target = path.parent / "Library/LaunchAgents" / (agent["Label"] + ".plist")
+    target.write_bytes(plistlib.dumps(agent))
+PYTHON
+  "$root_dir/scripts/sign-app.sh" "$bundle_dir" --dev
+  printf 'Local Dev app: %s\n' "$bundle_dir"
+  exit 0
+fi
 plutil -replace PersonaStackDefaultURL -string "$default_url" "$bundle_dir/Contents/Info.plist"
 if [ -n "$sparkle_public_key" ]; then
   /usr/libexec/PlistBuddy -c "Set :SUPublicEDKey $sparkle_public_key" "$bundle_dir/Contents/Info.plist" 2>/dev/null \

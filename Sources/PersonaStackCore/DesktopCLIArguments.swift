@@ -19,7 +19,7 @@ public struct DesktopCLIArguments: Sendable {
         let keys: Set<String>
         switch operation {
         case "desktop_control_execute":
-            keys = ["control_token", "command", "working_directory", "timeout_seconds", "terminal_mode", "terminal_rows", "terminal_columns"]
+            keys = ["control_token", "command", "working_directory", "wait_ms", "timeout_seconds", "terminal_mode", "terminal_rows", "terminal_columns"]
         case "desktop_control_exec_read": keys = ["control_token", "execution_id", "cursor", "wait_ms"]
         case "desktop_control_exec_write":
             keys = ["control_token", "execution_id", "data_base64", "close_stdin", "interrupt", "terminal_rows", "terminal_columns"]
@@ -35,7 +35,8 @@ public struct DesktopCLIArguments: Sendable {
         let rawID = try Self.string(values, "execution_id")
         executionID = rawID.flatMap(UUID.init(uuidString:))
         cursor = try Self.integer(values, "cursor", default: 0, maximum: 9_007_199_254_740_991)
-        waitMilliseconds = Int(try Self.integer(values, "wait_ms", default: 0, maximum: 10_000))
+        let defaultWait: UInt64 = operation == "desktop_control_execute" ? 1000 : 0
+        waitMilliseconds = Int(try Self.integer(values, "wait_ms", default: defaultWait, maximum: 10_000))
         let rows = try Self.integer(values, "terminal_rows", default: 0, maximum: 1000)
         let columns = try Self.integer(values, "terminal_columns", default: 0, maximum: 1000)
         let dimensions = values["terminal_rows"] != nil || values["terminal_columns"] != nil
@@ -45,7 +46,7 @@ public struct DesktopCLIArguments: Sendable {
         self.rows = dimensions ? UInt16(rows) : 24
         self.columns = dimensions ? UInt16(columns) : 80
         if operation == "desktop_control_execute" {
-            guard let command, !command.isEmpty, !command.contains("\0"),
+            guard let command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !command.contains("\0"),
                   command.utf8.count <= DesktopShellExecutor.maximumCommandBytes, timeout >= 1,
                   !dimensions || mode == .pty else { throw DesktopShellError.invalidInput }
         } else {
@@ -59,10 +60,11 @@ public struct DesktopCLIArguments: Sendable {
     private static func directory(_ values: [String: DesktopControlJSONValue], operation: String) throws -> String {
         let directory = try Self.string(values, "working_directory")
         guard operation == "desktop_control_execute" else { return directory ?? "" }
-        guard let directory, directory.hasPrefix("/"), !directory.contains("\0"), directory.utf8.count <= 4096 else {
+        let path = directory ?? FileManager.default.homeDirectoryForCurrentUser.path
+        guard path.hasPrefix("/"), !path.contains("\0"), path.utf8.count <= 4096 else {
             throw DesktopShellError.invalidWorkingDirectory
         }
-        return directory
+        return path
     }
 
     private static func timeout(_ values: [String: DesktopControlJSONValue]) throws -> TimeInterval {

@@ -17,8 +17,8 @@ struct FileDesktopControlCredentialStore: DesktopControlCredentialStoring {
          legacyLoader: @escaping @Sendable (DesktopEnvironmentConfiguration) throws -> DesktopControlInstallation? = {
              try KeychainDesktopControlCredentialStore(configuration: $0).loadForMigration()
          }, randomBytes: (@Sendable () throws -> Data)? = nil) {
-        self.directory = directory ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/PersonaStack/DesktopControlCredentials", isDirectory: true)
+        self.directory = directory ?? DesktopBuild.current.supportDirectory
+            .appendingPathComponent("DesktopControlCredentials", isDirectory: true)
         self.configurationProvider = configurationProvider ?? {
             if let appURL { return try DesktopEnvironmentConfigurationStore.shared.environment(for: appURL) }
             return try LaunchConfiguration.selectedEnvironment()

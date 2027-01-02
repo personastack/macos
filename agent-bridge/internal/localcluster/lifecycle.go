@@ -151,7 +151,12 @@ func (runtime *Runtime) waitKubernetes(ctx context.Context) error {
 }
 
 func (runtime *Runtime) startVM(ctx context.Context, config *VMConfiguration) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	budget := 3 * time.Minute
+	if config != nil {
+		// Fresh VZ guests run cloud-init and expand the disk before SSH is ready.
+		budget = 8 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	args := []string{"start", "--tty=false"}
 	if config == nil {
@@ -234,13 +239,21 @@ func (runtime *Runtime) observeStoppedVM(ctx context.Context, tree *ownedTree) e
 	if err != nil {
 		return runtimeFailure(ctx, ReasonLocalDataUnavailable, err)
 	}
-	_, err = runtime.limaCommand(ctx, "stop_vm", []string{"stop", "--tty=false", InstanceName}, nil, false)
-	if err != nil {
-		return runtimeFailure(ctx, ReasonStopFailed, err)
-	}
 	state, err := runtime.vmState(ctx)
 	if err != nil {
 		return err
+	}
+	// Lima rejects stop on a stopped guest. Both paths still require proof
+	// that the host agent exited and the disk has no open handles.
+	if state == "Running" {
+		_, err = runtime.limaCommand(ctx, "stop_vm", []string{"stop", "--tty=false", InstanceName}, nil, false)
+		if err != nil {
+			return runtimeFailure(ctx, ReasonStopFailed, err)
+		}
+		state, err = runtime.vmState(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	if state != "Stopped" {
 		return runtimeFailure(ctx, ReasonStopFailed, errors.New("VM stop not observed"))
@@ -253,15 +266,26 @@ func (runtime *Runtime) observeStoppedVM(ctx context.Context, tree *ownedTree) e
 
 func (runtime *Runtime) observeClosedDisk(ctx context.Context) error {
 	disk := filepath.Join(runtime.options.Root, "l", InstanceName, "disk")
-	output, err := runtime.command(ctx, "check_disk_handles", "/usr/sbin/lsof", []string{"-t", disk}, nil, true)
-	var exit *commandExit
-	if errors.As(err, &exit) && exit.Code == 1 && len(bytes.TrimSpace(output.Stderr)) == 0 && len(bytes.TrimSpace(output.Stdout)) == 0 {
-		return nil
+	// VZ can still hold the disk briefly after Lima and its host agent exit.
+	// Retry only an observed open handle, never an inspection failure.
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		output, err := runtime.command(wait, "check_disk_handles", "/usr/sbin/lsof", []string{"-t", disk}, nil, true)
+		var exit *commandExit
+		empty := len(bytes.TrimSpace(output.Stdout)) == 0
+		if empty && len(bytes.TrimSpace(output.Stderr)) == 0 && (err == nil || errors.As(err, &exit) && exit.Code == 1) {
+			return nil
+		}
+		if err != nil || empty || len(bytes.TrimSpace(output.Stderr)) != 0 {
+			return runtimeFailure(ctx, ReasonStopFailed, errors.New("runtime disk stop not observed"))
+		}
+		select {
+		case <-wait.Done():
+			return runtimeFailure(ctx, ReasonStopFailed, errors.New("runtime disk still in use"))
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
-	if err != nil || len(bytes.TrimSpace(output.Stdout)) != 0 {
-		return runtimeFailure(ctx, ReasonStopFailed, errors.New("runtime disk stop not observed"))
-	}
-	return nil
 }
 
 func (runtime *Runtime) hostAgentPID(tree *ownedTree) (int, error) {

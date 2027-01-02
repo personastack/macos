@@ -15,7 +15,7 @@ struct CuaToolCatalogTests {
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: app.appendingPathComponent("Contents/Info.plist"))
         let source = try #require(CuaToolCatalog.catalogURL())
-        let catalog = resources.appendingPathComponent("cua-tools-0.29.1.json")
+        let catalog = resources.appendingPathComponent("cua-tools-0.91.1.json")
         if hasCatalog { try FileManager.default.copyItem(at: source, to: catalog) }
         let bundle = try #require(Bundle(url: app))
         let selected = CuaToolCatalog.catalogURL(application: bundle, developmentResource: {
@@ -26,7 +26,7 @@ struct CuaToolCatalogTests {
             #expect(selected?.standardizedFileURL == catalog.standardizedFileURL)
             let data = try Data(contentsOf: #require(selected))
             let manifest = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-            #expect((manifest["tools"] as? [String: Any])?.count == 58)
+            #expect((manifest["tools"] as? [String: Any])?.count == 42)
             #expect(manifest["archive_sha256"] as? String == CuaDriverCompatibility.archiveSHA256)
         } else {
             #expect(selected == nil)
@@ -34,9 +34,9 @@ struct CuaToolCatalogTests {
     }
 
     @Test func pinnedCatalogIncludesTheWholeArtifact() {
-        #expect(CuaToolCatalog.names.count == 58)
+        #expect(CuaToolCatalog.names.count == 42)
         #expect(CuaDriverCompatibility.requiredTools == CuaToolCatalog.names)
-        #expect(CuaToolCatalog.names.isSuperset(of: ["start_recording", "page", "install_extension", "replay_trajectory", "list_sessions"]))
+        #expect(CuaToolCatalog.names.isSuperset(of: ["start_recording", "hover", "run_steps", "select_browser_tab", "list_sessions"]))
     }
 
     @Test func finiteArgumentValidationRejectsUnknownReservedAndWrongTypes() throws {
@@ -64,8 +64,8 @@ struct CuaToolCatalogTests {
         }
         for delay in [-1.0, 10_001, 0.5, Double.infinity] {
             #expect(throws: CuaToolCatalog.ValidationError.invalidArguments) {
-                try CuaToolCatalog.validate(tool: "replay_trajectory", arguments: .object([
-                    "dir": .string("/tmp/fixture"), "delay_ms": .number(delay)]))
+                try CuaToolCatalog.validate(tool: "run_steps", arguments: .object([
+                    "steps": .array([.object(["tool": .string("click"), "args": .object([:])])]), "delay_ms": .number(delay)]))
             }
         }
     }

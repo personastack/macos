@@ -475,9 +475,15 @@ private actor LocalRuntimeControlFixture: AgentBridgeControlTransport {
     }
 
     @Test @MainActor func localMenuUsesMachineEvidenceWithoutCloudReadinessOrForeignNames() throws {
-        #expect(AgentBridgeMenu.localStatus(try runtimeSnapshot(running: true)) == "Local runtime is running. Agent status is available in settings.")
-        #expect(AgentBridgeMenu.localStatus(try runtimeSnapshot(active: true)) == "A local runtime operation is in progress.")
-        #expect(AgentBridgeMenu.localStatus(try runtimeSnapshot()) == "Local runtime is stopped. Agent files are retained.")
+        #expect(LocalPersonaState.unchecked.command == "Run Agent Personas on This Mac…")
+        #expect(LocalPersonaState.absent.command == "Run Agent Personas on This Mac…")
+        #expect(LocalPersonaState.unavailable.command == "Run Agent Personas on This Mac…")
+        #expect(LocalPersonaState.running.command == "Manage Local Personas…")
+        #expect(LocalPersonaState.stopped.command == "Manage Local Personas…")
+        #expect(!LocalPersonaState.running.message.contains("Ready"))
+        #expect(LocalPersonaState(installed: true, running: true, active: true, blocked: false) == .preparing)
+        #expect(LocalPersonaState(installed: true, running: false, active: false, blocked: true) == .unavailable)
+        #expect(LocalPersonaState(installed: false, running: false, active: false, blocked: false) == .absent)
     }
 }
 

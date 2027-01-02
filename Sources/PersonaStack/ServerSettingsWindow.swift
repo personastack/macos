@@ -56,9 +56,9 @@ final class LiveDesktopEnvironmentSettingsLifecycle: DesktopEnvironmentSettingsL
         if let previousView, let previousAppURL {
             ChatWindowManager.shared.register(previousView, appURL: previousAppURL)
             StackWindowManager.shared.register(previousView, appURL: previousAppURL)
+            DesktopSkillsManager.shared.register(previousView, appURL: previousAppURL)
             LocalSessionManager.shared.register(previousView, appURL: previousAppURL)
             AgentBridgeSetupManager.shared.register(previousView, appURL: previousAppURL)
-            DesktopSkillsManager.shared.register(previousView, appURL: previousAppURL)
             DesktopControlSetupManager.shared.register(previousView, appURL: previousAppURL)
         }
         DesktopControlRuntime.shared.abortEnvironmentSwitch()
@@ -94,7 +94,7 @@ final class DesktopEnvironmentSettings: ObservableObject {
         self.managedHarnessBusy = managedHarnessBusy
         self.launchURL = launchURL
         self.lifecycle = lifecycle
-        configuration = .production
+        configuration = DesktopBuild.defaultConfiguration
         appPageURL = launchURL
         reloadDraft()
     }
@@ -110,7 +110,7 @@ final class DesktopEnvironmentSettings: ObservableObject {
             validationMessage = nil
             requiresApply = false
         } catch DesktopEnvironmentConfigurationError.unconfiguredEnvironment {
-            configuration = .production
+            configuration = DesktopBuild.defaultConfiguration
             appPageURL = launchURL
             draftAppURL = Self.appBaseCandidate(launchURL)
             draftGatewayURL = ""
@@ -119,7 +119,7 @@ final class DesktopEnvironmentSettings: ObservableObject {
             validationMessage = nil
             requiresApply = true
         } catch {
-            configuration = .production
+            configuration = DesktopBuild.defaultConfiguration
             appPageURL = store.hasStoredValue() ? NavigationPolicy.defaultURL : launchURL
             draftAppURL = configuration.appURL.absoluteString
             draftGatewayURL = configuration.gatewayURL.absoluteString
@@ -200,16 +200,16 @@ struct ServerSettingsView: View {
             Text("HTTP traffic is unencrypted. Use it only on a network you trust.")
                 .font(.callout)
                 .foregroundStyle(.orange)
-            urlField("App URL", placeholder: "https://my.personastack.ai", text: $settings.draftAppURL)
-            urlField("Agent Gateway URL", placeholder: "https://cluster-agent.personastack.ai", text: $settings.draftGatewayURL)
-            urlField("MCP URL", placeholder: "https://mcp.personastack.ai", text: $settings.draftMCPURL)
+            urlField("App URL", placeholder: DesktopBuild.defaultConfiguration.appURL.absoluteString, text: $settings.draftAppURL)
+            urlField("Agent Gateway URL", placeholder: DesktopBuild.defaultConfiguration.gatewayURL.absoluteString, text: $settings.draftGatewayURL)
+            urlField("MCP URL", placeholder: DesktopBuild.defaultConfiguration.mcpURL.absoluteString, text: $settings.draftMCPURL)
 
             if let message = settings.validationMessage ?? settings.errorMessage {
                 Text(message).font(.callout).foregroundStyle(.red)
             }
 
             HStack {
-                Button("Reset to Production") { load(.production) }
+                Button(DesktopBuild.isDev ? "Reset to LAN" : "Reset to Production") { load(DesktopBuild.defaultConfiguration) }
                 Spacer()
                 Button("Cancel") { settings.cancelDraft(); saved = false }
                     .keyboardShortcut(.cancelAction)

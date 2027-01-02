@@ -31,7 +31,9 @@ The build uses the pinned Developer ID Application certificate for PersonaStack,
 
 ## Desktop Control with CUA
 
-Choose **Desktop Control → Set Up CUA…** in PersonaStack. The window shows the next button: **Install CUA**, **Start CUA**, or **Grant CUA Permissions**. A compatible installation is reused. Allow CUA in the macOS prompts or System Settings. The window checks readiness before showing **Done** or **Connect PersonaStack**.
+Choose **Enable Desktop Control…** in the menu bar. Authorized personas can see your screen, control this Mac and run commands using your macOS account. Confirm to reconnect a saved installation or open the Desktop Control page to add this Mac. Running personas on this Mac does not require Desktop Control.
+
+For local setup or repair, choose **Settings → Desktop Control → Set Up CUA…**. The window shows the next action, **Install CUA**, **Update CUA**, **Start CUA**, or **Grant CUA Permissions**. Use **Update CUA** for a verified 0.29.1 installation. The update keeps a backup and your existing assignment. A compatible installation is reused. Allow CUA in the macOS prompts or System Settings. When CUA is ready, choose **Done** for a repair or **Enable Desktop Control** to finish linking.
 
 Failures stay visible with a recovery action. A startup or permission failure keeps the installed app. Use **Retry Start**, **Grant CUA Permissions**, or **Check Again** as shown. CUA runs as a service, so opening its app does not guarantee a settings window. Repairing CUA does not replace your Desktop Control integration or resume paused control. If linking fails after CUA is ready, choose **Return to Connection** and use **Check Again** in Desktop Control.
 
@@ -39,11 +41,29 @@ CUA controls this Mac. PersonaStack connects your authorized agents to CUA. CUA 
 
 PersonaStack no longer asks for desktop Accessibility, Screen Recording, Full Disk Access, or browser Automation permissions. Chat microphone and notification permissions remain separate. CUA must receive its own grants. Old PersonaStack grants are not transferred or reset automatically.
 
-Desktop Control includes same-account CLI execution with pipe or interactive PTY input and output through the PersonaStack relay. CLI and GUI tools share the existing assignment and control lease. CUA owns GUI capabilities and local GUI policy. Dedicated filesystem tools and PersonaStack's locked-screen helper remain retired. Running a service does not guarantee locked-screen or closed-lid GUI control.
+Desktop Control includes same-account CLI execution with pipe or interactive PTY input and output through the PersonaStack relay. Commands, file tools and GUI actions share the existing assignment. Control starts on the first desktop action. A status check leaves the Mac free. Ask a persona to read specific lines, patch files, run tests or open the result on this Mac. Files stay here unless you ask to transfer them, show a preview or send an attachment. CUA owns GUI capabilities and local GUI policy. The locked-screen helper remains retired. Running a service does not guarantee locked-screen or closed-lid GUI control.
 
 ## Updates
 
 PersonaStack checks for updates while it is running. Choose **Check for Updates…** in the **PersonaStack** app menu or under **Updates** in the menu-bar dropdown. If a check or download is already running, the action shows its current progress. When an update is ready, choose **Restart to Update** when you want to install it. You can opt into background downloads in the menu-bar dropdown. Prepared updates install when you quit PersonaStack. The app does not restart without your action.
+
+## Build PersonaStack Dev
+
+On an Apple Silicon Mac with macOS 14 or newer, Xcode with Swift 6.2 or later, Go, Python 3 and network access for pinned dependencies, run the following from the macOS repository.
+
+```sh
+./scripts/install-dev.sh
+```
+
+This builds, verifies, installs and opens `~/Applications/PersonaStack Dev.app`. Repeat the command whenever you update the source. An existing installed Dev app is backed up in your user Applications folder. The amber DEV icon marks the local app. You can run it alongside PersonaStack. Dev starts on LAN and keeps its own sign-in and saved servers. Use **Server Settings…** or **Settings → Servers** in Dev. The regular app defaults to live and exposes **PersonaStack → Advanced → Server Settings…**. A saved profile takes precedence in each app.
+
+Dev uses a local ad hoc signature and its own login and recovery items. Rebuild it to update. The regular app handles public links and Sparkle updates. Approve background access and check permissions for the intended copy after replacing a build.
+
+- Both apps use the same [CUA installation](docs/CUA_REQUIREMENTS.md). Use builds compatible with the installed driver. Each has its own control session, but both can change focus, use the clipboard or edit the same file. Stop control in each app if needed.
+- Approve iMessage separately in each app. Both use your Mac’s Messages account. Selecting the same chat twice can send messages to both environments and trigger two replies.
+- Each managed cluster uses a separate VM and disk. Allow enough memory and disk space for both. Use different [local agent profiles](docs/LOCAL_AGENTS.md) for each app.
+- After configuring a Dev CLI connection, start Codex with `CODEX_HOME` or Claude Code with `CLAUDE_CONFIG_DIR` set to the `personastack-dev` subfolder of the selected profile for that invocation. Keep your normal shell profile and symlinks intact.
+- Skills transfer only when requested. Pick separate folders to keep different copies, or review the latest files before replacing a shared copy.
 
 ## Publish a release
 
@@ -75,6 +95,6 @@ New packages do not install the old locked-control plugin. During upgrade, the p
 
 ## Remove local hosting or uninstall
 
-Choose **Agents on This Mac → Remove Local Data…** in the menu bar. Confirm permanent deletion and wait for verified completion. This stops the managed VM and removes its disk and downloaded runtime payloads. Stop and Disconnect retain the disk.
+Choose **Settings → Run Agent Personas on This Mac → Advanced → Remove Local Data…**. Confirm permanent deletion and wait for verified completion. This stops the managed VM and removes its disk and downloaded runtime payloads. Stop and Disconnect retain the disk.
 
 Before manually deleting PersonaStack.app, complete Remove Local Data, then quit the app. Finder Trash does not invoke cleanup. Homebrew uses the existing fail-closed uninstall command. It removes local hosting before unregistering helper/login services and removing the package. If cleanup fails, keep the app installed and retry. CUA and native external-agent profiles stay separate.

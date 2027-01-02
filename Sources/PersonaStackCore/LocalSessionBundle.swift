@@ -18,7 +18,7 @@ public enum LocalSessionError: String, Error, LocalizedError, Sendable {
     case missingHarness = "Install the selected CLI, then try again."
     case probeFailed = "Could not check this CLI. Check your login shell and try again."
     case outdatedHarness = "Update the selected CLI, then try again."
-    case mcpRedirect = "The selected MCP service redirects requests. Enter its final MCP base URL in Settings → Servers and try again."
+    case mcpRedirect = "The selected MCP service redirects requests. Enter its final MCP base URL in Server Settings and try again."
     case mcpUnavailable = "PersonaStack could not verify the selected MCP service. Check its address and network connection, then try again."
     public var errorDescription: String? { rawValue }
 }

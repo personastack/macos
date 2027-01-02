@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 	"github.com/personastack/macos/agent-bridge/internal/control"
 	"github.com/personastack/macos/agent-bridge/internal/localcluster"
 )
@@ -26,7 +27,7 @@ func createLocalCluster(ctx context.Context, directory string) (*localcluster.Ma
 
 func localClusterForBundle(ctx context.Context, directory, bundle string) (*localcluster.Manager, *localcluster.Runtime, error) {
 	cluster, err := localcluster.NewRuntime(localcluster.RuntimeOptions{
-		Root: filepath.Join(filepath.Dir(filepath.Dir(directory)), "PSK8s"), BundleDirectory: bundle,
+		Root: buildinfo.Current().ClusterDirectory(directory), BundleDirectory: bundle,
 		Resources: localClusterResources,
 	})
 	if err != nil {
@@ -63,7 +64,7 @@ func removeLocalRuntimeForBundle(ctx context.Context, directory, bundle string) 
 	}
 	defer owner.Close()
 	cluster, err := localcluster.NewRuntime(localcluster.RuntimeOptions{
-		Root:            filepath.Join(filepath.Dir(filepath.Dir(directory)), "PSK8s"),
+		Root:            buildinfo.Current().ClusterDirectory(directory),
 		BundleDirectory: bundle, Resources: localClusterResources,
 	})
 	if err != nil {

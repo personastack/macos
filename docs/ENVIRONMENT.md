@@ -12,8 +12,8 @@ All rows here apply to the logged-in macOS client account in the selected enviro
 | `XDG_CONFIG_HOME`, `OPENCODE_PROFILE` | OpenCode v2 setup passes the current login shell’s config root and profile selector to the CLI when set. | Optional. The selected executable’s `debug paths` supplies the configuration directory. |
 | `GEMINI_CLI_HOME` | Gemini MCP setup and interactive sign-in use the same home. | Optional. Defaults to the account home for `.gemini/settings.json`. |
 | `PI_CODING_AGENT_DIR` | Pi MCP setup uses the selected agent directory. | Optional. Defaults to `$HOME/.pi/agent` for `mcp.json`. |
-| `CODEX_HOME` | Local Session Codex profile. | Optional. Login-shell probe defaults to `$HOME/.codex`; selected profile replaces child value. |
-| `CLAUDE_CONFIG_DIR` | Local Session Claude profile. | Optional. Login-shell probe defaults to `$HOME/.claude`; selected profile replaces child value. |
+| `CODEX_HOME` | Local Session Codex profile. | Optional. Login-shell probe defaults to `$HOME/.codex`. Child commands use the selected profile, with a `personastack-dev` subdirectory for Dev. |
+| `CLAUDE_CONFIG_DIR` | Local Session Claude profile. | Optional. Login-shell probe defaults to `$HOME/.claude`. Child commands use the selected profile, with a `personastack-dev` subdirectory for Dev. |
 | `USER`, `LOGNAME` | `DesktopShellExecutor.swift` and native harness launchers: child account identity. `runtime/hermes.go` also uses `USER` for known Nix installation candidates. | Expected OS account inputs. Explicit native process identity overrides child values. Unset discovery omits the user-specific candidate. |
 | `SHELL` | Native shell child environment. | Child receives selected account shell. Local Session selects login shell through the account record, not an arbitrary `SHELL` override. |
 | `TERM` | `DesktopShellExecutor.swift`: PTY terminal description. | Optional. PTY mode defaults to `xterm-256color`; pipe mode does not synthesize it. |
@@ -49,7 +49,7 @@ Dynamic families: native Hermes launch removes ambient `API_SERVER_*`, `HERMES_P
 
 ## Managed local runtime settings and custody
 
-Managed Kubernetes adds no operator-provided environment credential, URL, command or kubeconfig input. The native helper owns one private runtime directory. Its `owner.json` records the retained App origin, account, workspace, bootstrapped state and local enabled intent. That local custody is separate from Hermes/OpenClaw bindings and Keychain entries. Cloud integration identity, credential issuance, assignment and worker storage remain API-owned. Native enrollment responses and guest Secret material never enter page messages or UserDefaults.
+Managed Kubernetes adds no operator-provided environment credential, URL, command or kubeconfig input. Each native helper owns one private runtime directory under the user’s Application Support folder. Production uses `PSK8s` and Dev uses `PSK8d`. Startup and headless removal select the same build-specific root. Its `owner.json` records the retained App origin, account, workspace, bootstrapped state and local enabled intent. That local custody is separate from Hermes/OpenClaw bindings and Keychain entries. Cloud integration identity, credential issuance, assignment and worker storage remain API-owned. Native enrollment responses and guest Secret material never enter page messages or UserDefaults.
 
 Lima child commands receive fixed app-owned `HOME`, `LIMA_HOME` and `TMPDIR` directories. They receive `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `LANG=C` and `LC_ALL=C`. Ambient host credentials, the user's `~/.lima` and the user's `~/.kube` are not runtime inputs. Artifact paths, versions and resource limits come from native-owned descriptors. Page messages cannot override them.
 
@@ -70,12 +70,14 @@ Removal uses a 60-second native wait. Stop and Resume keep their existing 40-sec
 
 ## Packaging and signing inputs
 
+`scripts/package-macos.sh --dev` selects the local Dev app independently of Swift optimization. It uses a separate scratch directory, the LAN default and an ad hoc signature. It ignores production signing, update and default URL inputs. Dev respects an explicit `DEVELOPER_DIR`. If the system selects Command Line Tools alone, Dev uses the standard Xcode installation for SwiftUI macros when available. Only production packaging uses the certificate, provisioning and update settings below. Dev packages the Agent Bridge, crash recovery registration, harness hook, imsg and Lima with the `ai.personastack.desktop.dev` identifier prefix. Dev keeps helper state under `PersonaStack Dev` in Application Support. Separate login items, socket paths and Keychain services follow the packaged build even after a server change.
+
 These variables apply only to developer/CI packaging, signing, notarization and distribution. They are not application runtime settings and do not belong in LAN Kubernetes projections. Credential values remain in approved protected release stores and ephemeral runner files. “Required” means required for the named operation, not for ordinary app launch.
 
 | Name | Consumer / purpose | Requiredness and unset behavior | Secret |
 | --- | --- | --- | --- |
 | `VERSION`, `CONFIGURATION`, `CLEAN_BUILD` | `scripts/package-macos.sh`: version, Swift build mode, clean scratch directories. | Optional. Defaults `0.1.0`, `release`, `1`. Configuration accepts debug/release; stable numeric version required. Only exact clean value `1` removes build scratch. | No |
-| `PERSONASTACK_DEFAULT_URL` | Package's `PersonaStackDefaultURL` Info.plist. | Required for packaging. | No |
+| `PERSONASTACK_DEFAULT_URL` | Package's `PersonaStackDefaultURL` Info.plist. | Production defaults to `https://my.personastack.ai/user/personas` and rejects a different value. Dev always packages `https://personastack.ericgreer.info/user/personas`. | No |
 | `PERSONASTACK_SPARKLE_PUBLIC_ED_KEY` | Packaged `SUPublicEDKey`. | Optional for standalone script; when supplied must decode to a32-byte public key. Release workflow requires matching configured public/private pair. | No |
 | `PERSONASTACK_CODESIGN_IDENTITY`, `PERSONASTACK_CODESIGN_KEYCHAIN` | `sign-app.sh`, package and signing-continuity helper. | Required for signed packaging. Import helper exports certificate-backed identity and ephemeral keychain path. Ad-hoc identity rejected. | No, but keychain contains protected material |
 | `PERSONASTACK_INSTALLER_SIGNING_IDENTITY` | Main installer signing. | Required for release package or signed installer helper. Import helper derives it. | No |

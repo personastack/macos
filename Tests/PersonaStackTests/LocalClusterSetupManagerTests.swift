@@ -489,7 +489,8 @@ private actor LocalClusterFreshControl: AgentBridgeControlTransport {
         #expect(copy.contains("Provider images require additional"))
         #expect(copy.contains("quit PersonaStack or sign out of the app"))
         #expect(copy.contains("awake, connected to the network, and logged in to macOS"))
-        #expect(copy.contains("Stop in Agents on This Mac"))
+        #expect(copy.contains("Choose an AI provider and assign personas separately"))
+        #expect(copy.contains("Stop Local Personas"))
         #expect(copy.contains("retain its files"))
     }
 }

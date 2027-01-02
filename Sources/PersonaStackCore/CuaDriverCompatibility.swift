@@ -1,13 +1,15 @@
 import Foundation
 
 public enum CuaDriverCompatibility {
-    public static let version = "0.29.1"
+    public static let version = "0.91.1"
     public static let schemaVersion = "1"
     public static let bundleIdentifier = "com.trycua.driver"
     public static let teamIdentifier = "YCK386LBJ7"
-    public static let archiveSHA256 = "ee376d59ef37afac29a10c60c71469ac85fdc8844d1884bd317edd8def29055a"
-    public static let executableSHA256 = "620ec8d215661050fad8e33a09e06cdd4573b80cef13d2952f5d27d0536ac096"
-    public static let archiveURL = URL(string: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.29.1/cua-driver-rs-0.29.1-darwin-universal.tar.gz")!
+    public static let archiveSHA256 = "9168652cbe3f74277ff4a3d43421f5e94e9624bb3b7cc4ef7f069ae1189307b8"
+    public static let executableSHA256 = "ae9175241b38c229ab6a6743388ee8e5c4801c3d1c4f770b2e060589221f5dec"
+    static let previousVersion = "0.29.1"
+    static let previousExecutableSHA256 = "620ec8d215661050fad8e33a09e06cdd4573b80cef13d2952f5d27d0536ac096"
+    public static let archiveURL = URL(string: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.91.1/cua-driver-rs-0.91.1-darwin-universal.tar.gz")!
     public static let managedServiceEnvironment = [
         "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0",
         "CUA_DRIVER_RS_UPDATE_CHECK": "false",
@@ -43,8 +45,8 @@ public enum CuaDriverCompatibility {
 
     /// Pinned artifact schemas are the sole catalog authority.
     public static var exposedTools: Set<String> {
-        CuaToolCatalog.names.subtracting(["set_config", "install_extension", "install_ffmpeg", "check_permissions",
-            "start_session", "end_session", "escalate_session", "list_sessions"])
+        CuaToolCatalog.names.subtracting(["set_config", "agent_display", "screen_lock", "check_permissions",
+            "start_session", "end_session", "browser_cdp", "list_sessions"])
     }
 
     public struct Manifest: Decodable, Equatable, Sendable {

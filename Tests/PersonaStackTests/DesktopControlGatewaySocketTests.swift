@@ -24,6 +24,7 @@ struct DesktopControlGatewaySocketTests {
         #expect(socket.originalRequest?.url == installation.gatewayWebsocketURL)
         #expect(socket.originalRequest?.timeoutInterval == 15)
         #expect(socket.originalRequest?.value(forHTTPHeaderField: "X-Desktop-Control-Installation-ID") == "fixture")
+        #expect(socket.originalRequest?.value(forHTTPHeaderField: "X-Desktop-Control-Managed-Version") == "1")
         #expect(socket.originalRequest?.value(forHTTPHeaderField: "Authorization") == "Bearer " + installation.machineCredential)
     }
 }

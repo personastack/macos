@@ -303,6 +303,6 @@ extension DesktopControlFrame {
     internal var hasLegacyIMessageFields: Bool {
         target != nil || operation != nil || arguments != nil || deadlineAt != nil || result != nil || errorCode != nil || errorMessage != nil ||
         streamID != nil || sequence != nil || streamChannel != nil || streamData != nil || lastHeartbeat != nil || readiness != nil ||
-        diagnosticsSupported != nil || diagnostics != nil || imessageProtocolVersion != nil
+        diagnosticsSupported != nil || diagnostics != nil || managedVersion != nil || imessageProtocolVersion != nil
     }
 }

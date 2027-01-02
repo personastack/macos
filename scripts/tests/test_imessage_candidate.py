@@ -51,13 +51,30 @@ if [ "$show_path" = 1 ]; then
   printf '%s\\n' "$product"
   exit 0
 fi
+if [ "${scratch##*/}" = swift-arm64-dev ]; then
+  cp -R "$(dirname "$0")/../.build" "$scratch"
+fi
 mkdir -p "$product/PersonaStackDesktop_PersonaStackCore.bundle"
 printf 'fresh-%s' "$configuration" > "$product/PersonaStack"
 chmod 755 "$product/PersonaStack"
 printf hook > "$product/PersonaStackHarnessHook"
 printf resource > "$product/PersonaStackDesktop_PersonaStackCore.bundle/fixture"
 ''')
-        executable(tools / "plutil", "exit 0\n")
+        executable(tools / "plutil", """python3 - "$@" <<'PYTHON'
+import pathlib, plistlib, sys
+if sys.argv[1] == "-extract":
+    _, _, key, kind, target = sys.argv
+    assert kind == "raw"
+    print(plistlib.loads(pathlib.Path(target).read_bytes())[key])
+    sys.exit()
+_, operation, key, kind, value, target = sys.argv
+assert (operation, kind) == ("-replace", "-string")
+path = pathlib.Path(target)
+info = plistlib.loads(path.read_bytes())
+info[key] = value
+path.write_bytes(plistlib.dumps(info))
+PYTHON
+""")
         executable(tools / "ditto", 'cp -R "$1" "$2"\n')
         for relative in [
             "Resources/Info.plist", "Resources/AppIcon.icns", "Resources/MenuBarIcon.png",
@@ -70,12 +87,13 @@ printf resource > "$product/PersonaStackDesktop_PersonaStackCore.bundle/fixture"
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("fixture")
+        shutil.copyfile(SOURCE.parents[1] / "Resources/Info.plist", root / "Resources/Info.plist")
         bundler = root / "third_party/imsg/bundle.py"
         bundler.parent.mkdir(parents=True)
         bundler.write_text(f'from pathlib import Path\nwith Path({str(trace)!r}).open("a") as output: output.write("bundle-provider\\n")\n')
         environment = {
             **os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
-            "PERSONASTACK_DEFAULT_URL": "https://example.invalid/user/personas",
+            "PERSONASTACK_DEFAULT_URL": "https://my.personastack.ai/user/personas",
             "PERSONASTACK_CODESIGN_IDENTITY": "synthetic identity",
             "PERSONASTACK_CODESIGN_KEYCHAIN": str(root / "synthetic.keychain"),
             "PERSONASTACK_SPARKLE_PUBLIC_ED_KEY": "", "CONFIGURATION": "release",
@@ -83,12 +101,155 @@ printf resource > "$product/PersonaStackDesktop_PersonaStackCore.bundle/fixture"
         environment.pop("PERSONASTACK_INSTALLER_SIGNING_IDENTITY", None)
         return scripts / SOURCE.name, trace, environment
 
+    def test_dev_is_local_only_and_leaves_production_untouched(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            command, trace, environment = self.fixture(root)
+            production = root / "build/PersonaStack.app/Contents"
+            production.mkdir(parents=True)
+            (production / "marker").write_text("installed")
+            environment.pop("PERSONASTACK_CODESIGN_IDENTITY")
+            environment.pop("PERSONASTACK_CODESIGN_KEYCHAIN")
+            environment["PERSONASTACK_SPARKLE_PUBLIC_ED_KEY"] = "ignored-invalid"
+            (command.parent / "build-icon.sh").write_text("""#!/bin/sh
+set -eu
+test "$1" = --dev
+cd "$(dirname "$0")/.."
+mkdir -p build/dev
+printf dev > build/dev/AppIcon.icns
+""")
+            (command.parent / "verify-sparkle-runtime.sh").write_text(
+                'test -d "$1/Contents/Frameworks/Sparkle.framework"')
+            shutil.copy(SOURCE.parent / "sign-app.sh", command.parent)
+            shutil.copy(SOURCE.parent / "verify_dev_signature.py", command.parent)
+            for source in (SOURCE.parents[1] / "Resources/LaunchAgents").glob("*.plist"):
+                shutil.copy(source, root / "Resources/LaunchAgents")
+            for name in ("Dev", "Lima", "IMessageProvider"):
+                shutil.copy(SOURCE.parents[1] / f"Resources/{name}.entitlements", root / "Resources")
+            (command.parent / "build-agent-bridge.sh").write_text("""set -eu
+test "$3" = --dev
+test "$1" = "$(dirname "$(dirname "$0")")/build/dev/agent-bridge"
+mkdir -p "$1"
+printf bridge > "$1/PersonaStackAgentBridge"
+""")
+            (command.parent / "lima_runtime.py").write_text("""from pathlib import Path
+import sys
+target = Path(sys.argv[2]) / 'Contents/Resources/LocalCluster/lima/bin/limactl'
+if sys.argv[1] == 'prepare':
+    target.parent.mkdir(parents=True)
+    target.write_text('lima')
+with (Path(__file__).parents[1] / 'trace').open('a') as log:
+    print('lima', sys.argv[1], file=log)
+""")
+            (root / "third_party/imsg/bundle.py").write_text("""from pathlib import Path
+import sys
+root = Path(__file__).parents[2]
+contents = Path(sys.argv[2]) / 'Contents'
+if sys.argv[3] == '--build-root':
+    assert Path(sys.argv[4]) == root / 'build/dev/imsg-provider'
+    (contents / 'MacOS/imsg').write_text('provider')
+    (contents / 'Resources/imsg-provider-manifest.json').write_text('{}')
+with (root / 'trace').open('a') as log:
+    print('imsg', sys.argv[3], file=log)
+""")
+            sign = root / "tools/codesign"
+            sign.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+import plistlib, sys
+args = sys.argv[1:]
+target = Path(args[-1])
+identifiers = {'PersonaStackHarnessHook': '.harness-hook', 'PersonaStackAgentBridge': '.agent-bridge',
+               'imsg': '.imsg', 'limactl': '.lima', 'PersonaStack Dev.app': ''}
+identifier = 'ai.personastack.desktop.dev' + identifiers[target.name]
+assert target.exists()
+if args[0] == '--force':
+    assert args[:3] == ['--force', '--sign', '-']
+    assert args[args.index('--identifier') + 1] == identifier
+    assert '--timestamp' not in args and '--keychain' not in args
+    if target.suffix != '.app':
+        assert args[args.index('--options') + 1] == 'runtime'
+    grants = {}
+    if '--entitlements' in args:
+        grants = plistlib.loads(Path(args[args.index('--entitlements') + 1]).read_bytes())
+    automation = {'com.apple.security.automation.apple-events': True}
+    expected = {'imsg': automation, 'limactl': {'com.apple.security.virtualization': True},
+                'PersonaStack Dev.app': {**automation, 'com.apple.security.device.audio-input': True}}
+    assert grants == expected.get(target.name, {})
+    (Path(__file__).parent / (target.name + '.plist')).write_bytes(plistlib.dumps(grants))
+elif args[0] == '--display':
+    assert args[1:-1] == ['--entitlements', '-', '--xml']
+    sys.stdout.buffer.write((Path(__file__).parent / (target.name + '.plist')).read_bytes())
+else:
+    assert args[:-1] == ['--verify', '--deep', '--strict', '-R', '=identifier "' + identifier + '"']
+with (Path(__file__).parents[1] / 'trace').open('a') as log:
+    print(args[0], target.name, file=log)
+""")
+            sign.chmod(0o755)
+            result = subprocess.run(["sh", str(command), "--dev"], env=environment,
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            contents = root / "build/PersonaStack Dev.app/Contents"
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleIdentifier"], "ai.personastack.desktop.dev")
+            self.assertEqual(info["CFBundleDisplayName"], "PersonaStack Dev")
+            self.assertEqual(info["CFBundleName"], "PersonaStack Dev")
+            self.assertEqual(info["PersonaStackDefaultURL"], "https://personastack.ericgreer.info/user/personas")
+            self.assertFalse(info["SUEnableAutomaticChecks"])
+            self.assertFalse({"SUFeedURL", "SUPublicEDKey", "CFBundleURLTypes"} & info.keys())
+            self.assertEqual((contents / "Resources/AppIcon.icns").read_text(), "dev")
+            agents = contents / "Library/LaunchAgents"
+            self.assertEqual(len(list(agents.iterdir())), 2)
+            for role in ("crash-recovery", "agent-bridge"):
+                label = "ai.personastack.desktop.dev." + role
+                agent = plistlib.loads((agents / (label + ".plist")).read_bytes())
+                self.assertEqual(agent["Label"], label)
+                self.assertTrue((contents.parent / agent["BundleProgram"]).is_file())
+            self.assertEqual({p.name for p in (contents / "MacOS").iterdir()},
+                             {"PersonaStack", "PersonaStackHarnessHook", "PersonaStackAgentBridge", "imsg"})
+            self.assertEqual((production / "marker").read_text(), "installed")
+            self.assertEqual(trace.read_text().splitlines(), [
+                "lima prepare", "imsg --build-root", "lima verify-unsigned",
+                "--force PersonaStackHarnessHook", "--force PersonaStackAgentBridge",
+                "--force limactl", "lima seal", "--force imsg", "imsg --seal-existing",
+                "--force PersonaStack Dev.app", "--verify PersonaStack Dev.app",
+                "--display PersonaStack Dev.app", "--verify PersonaStackHarnessHook",
+                "--verify PersonaStackAgentBridge", "--verify imsg", "--display imsg",
+                "--verify limactl", "--display limactl",
+                "lima verify", "imsg --verify-existing",
+            ])
+
+            for name in ("PersonaStack Dev.app", "imsg", "limactl"):
+                receipt = root / "tools" / (name + ".plist")
+                saved = receipt.read_bytes()
+                receipt.write_bytes(plistlib.dumps({}))
+                result = subprocess.run(["python3", command.parent / "verify_dev_signature.py", contents.parent],
+                                        env=environment, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unexpected entitlements for " + name, result.stderr)
+                receipt.write_bytes(saved)
+
+    def test_production_rejects_accidental_lan_default(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            command, trace, environment = self.fixture(Path(temporary))
+            environment["PERSONASTACK_DEFAULT_URL"] = "https://personastack.ericgreer.info/user/personas"
+            result = subprocess.run(["sh", str(command), "--app-only"], env=environment,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(trace.exists())
+
     def test_app_only_builds_and_verifies_without_notarization_or_installer(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             command, trace, environment = self.fixture(root)
             result = subprocess.run(["sh", str(command), "--app-only"], env=environment, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
+            contents = root / "build/PersonaStack.app/Contents"
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleIdentifier"], "ai.personastack.desktop")
+            self.assertEqual(info["PersonaStackDefaultURL"], "https://my.personastack.ai/user/personas")
+            self.assertTrue(info["SUEnableAutomaticChecks"])
+            self.assertIn("CFBundleURLTypes", info)
+            self.assertTrue((contents / "Library/LaunchAgents").is_dir())
             calls = trace.read_text().splitlines()
             self.assertIn("bundle-provider", calls)
             self.assertLess(calls.index("bundle-lima"), calls.index("sign-app.sh"))

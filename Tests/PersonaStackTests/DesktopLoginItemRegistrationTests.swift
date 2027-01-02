@@ -1,5 +1,5 @@
 import Foundation
-import PersonaStackCore
+@testable import PersonaStackCore
 import ServiceManagement
 import Testing
 
@@ -7,6 +7,13 @@ import Testing
 struct DesktopLoginItemRegistrationTests {
     private struct MigrationFailure: Error {}
     private let installedBundle = URL(fileURLWithPath: "/Applications/PersonaStack.app")
+
+    @Test func eachBuildRegistersItsOwnCrashRecoveryAgent() {
+        #expect(DesktopLoginItemRegistration.crashRecoveryAgentName(for: .production)
+            == "ai.personastack.desktop.crash-recovery.plist")
+        #expect(DesktopLoginItemRegistration.crashRecoveryAgentName(for: .dev)
+            == "ai.personastack.desktop.dev.crash-recovery.plist")
+    }
 
     @Test func quitJoinsMenuDisableEvenIfMenuWaiterWasCanceled() async throws {
         let suite = "login-disable-drain-\(UUID().uuidString)"
@@ -309,10 +316,13 @@ struct DesktopLoginItemRegistrationTests {
         let info: [String: String] = ["CFBundleIdentifier": "test.personastack.unsigned", "CFBundleExecutable": "Fixture", "CFBundlePackageType": "APPL"]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: contents.appendingPathComponent("MacOS/Fixture"))
-        #expect(!DesktopLoginItemRegistration.hasValidBundleSignature(bundleURL: fixture))
+        #expect(!DesktopLoginItemRegistration.hasValidBundleSignature(bundleURL: fixture, expectedIdentifier: "test.personastack.unsigned"))
         #expect(!DesktopLoginItemRegistration.hasValidBundleSignature(bundleURL: Bundle.main.bundleURL))
         // Read-only Security-framework verification. No app is launched.
-        #expect(DesktopLoginItemRegistration.hasValidBundleSignature(bundleURL: URL(fileURLWithPath: "/System/Applications/Calculator.app")))
+        let calculator = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        let identifier = try #require(Bundle(url: calculator)?.bundleIdentifier)
+        #expect(DesktopLoginItemRegistration.hasValidBundleSignature(bundleURL: calculator, expectedIdentifier: identifier))
+        #expect(!DesktopLoginItemRegistration.hasValidBundleSignature(bundleURL: calculator))
     }
 
     @Test func explicitSetupWaitsForUnregisterBeforeReplacingBothOwners() async throws {

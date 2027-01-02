@@ -5,6 +5,11 @@ import PersonaStackCore
 import ServiceManagement
 import WebKit
 
+extension DesktopBuild {
+    var clusterInstallationService: String { rawValue + ".local-cluster-installation" }
+    var clusterCustodyService: String { rawValue + ".local-cluster-custody" }
+}
+
 /// Owns document authority and the native-only enrollment transport.
 @MainActor
 final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply {
@@ -374,6 +379,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
             let runtime = try await runtimeStatus()
             try current(page, scope: scope, document: document)
             observedRuntime = runtime; helperSupported = true
+            if self === Self.shared { AgentBridgeControls.shared.observe(runtime) }
             if runtime.controllerReady == nil, !runtime.installerActive,
                runtime.reason == nil || runtime.reason == .controllerImagePullFailed || runtime.verifiedRemoved {
                 native = ["state": "unavailable", "safe_reason": AgentBridgeFailure.helperUpdateRequired.rawValue, "action": "update_app"]
@@ -815,7 +821,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
         let key = LocalClusterInstallationKey()
         guard key.installationID != previous?.installationID else { throw LocalCredentialFailure.write }
         do {
-            try keychain.write(key.rawRepresentation, service: "ai.personastack.desktop.local-cluster-installation",
+            try keychain.write(key.rawRepresentation, service: DesktopBuild.current.clusterInstallationService,
                 account: "installation-ed25519-v1", interaction: .forbidden)
             let stored = try installationKey(createIfMissing: false)
             guard stored.installationID == key.installationID else { throw LocalCredentialFailure.write }
@@ -846,7 +852,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
     }
     private func installationKey(createIfMissing: Bool) throws -> LocalClusterInstallationKey {
         do {
-            let service = "ai.personastack.desktop.local-cluster-installation", account = "installation-ed25519-v1"
+            let service = DesktopBuild.current.clusterInstallationService, account = "installation-ed25519-v1"
             if let data = try keychain.read(service: service, account: account, interaction: .forbidden) {
                 return try LocalClusterInstallationKey(rawRepresentation: data)
             }
@@ -860,7 +866,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
     }
     private func readCustody(installationID: String) throws -> LocalClusterCredentialCustody? {
         do {
-            guard let data = try keychain.read(service: "ai.personastack.desktop.local-cluster-custody", account: installationID, interaction: .forbidden) else { return nil }
+            guard let data = try keychain.read(service: DesktopBuild.current.clusterCustodyService, account: installationID, interaction: .forbidden) else { return nil }
             return try JSONDecoder().decode(LocalClusterCredentialCustody.self, from: data)
         } catch { throw LocalCredentialFailure.custody }
     }
@@ -868,7 +874,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
         // Never overwrite custody changed while the user approved rotation or the request was in flight.
         guard try readCustody(installationID: installationID) == previous else { throw LocalCredentialFailure.custody }
         do {
-            try keychain.write(JSONEncoder().encode(custody), service: "ai.personastack.desktop.local-cluster-custody", account: installationID, interaction: .forbidden)
+            try keychain.write(JSONEncoder().encode(custody), service: DesktopBuild.current.clusterCustodyService, account: installationID, interaction: .forbidden)
         } catch { throw LocalCredentialFailure.custody }
     }
     private func control(_ operation: String, scope: LocalClusterScope, attempt: UUID? = nil,
@@ -979,7 +985,7 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
         Minimum physical RAM: \(budgetBytes(requirements.minimumHostMemoryBytes))
         Initial runtime download: \(budgetBytes(requirements.initialDownloadBytes)). Provider images require additional downloads and disk space.
 
-        These minimums are conservative setup policy. Authorized work continues after you quit PersonaStack or sign out of the app. Your Mac must stay awake, connected to the network, and logged in to macOS. Use Stop in Agents on This Mac to stop local work and retain its files.
+        This prepares your Mac. Choose an AI provider and assign personas separately. Authorized work continues after you quit PersonaStack or sign out of the app. Your Mac must stay awake, connected to the network, and logged in to macOS. Use Stop Local Personas to stop local work and retain its files.
         """
     }
     private static func budgetBytes(_ bytes: Int64) -> String {
@@ -995,9 +1001,9 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
     }
     private static func presentSetupBudget(_ requirements: AgentBridgeLocalClusterRequirements) -> Bool {
         let alert = NSAlert()
-        alert.messageText = "Set up agents on this Mac?"
+        alert.messageText = "Run Agent Personas on This Mac?"
         alert.informativeText = setupBudgetMessage(requirements)
-        alert.addButton(withTitle: "Set Up This Mac"); alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Run Agent Personas on This Mac"); alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
     }
     private static func presentSetupBudgetDetails(_ requirements: AgentBridgeLocalClusterRequirements) {
@@ -1008,6 +1014,13 @@ final class LocalClusterSetupManager: NSObject, WKScriptMessageHandlerWithReply 
         alert.runModal()
     }
     private static func presentUpdates() {
+        if DesktopBuild.isDev {
+            let alert = NSAlert()
+            alert.messageText = "Update PersonaStack Dev"
+            alert.informativeText = "Rebuild PersonaStack Dev with its matching background helper, then reopen it."
+            alert.runModal()
+            return
+        }
         let updater = DesktopUpdater.shared
         if updater.isReady { updater.restartToInstall() }
         else { updater.checkForUpdates() }

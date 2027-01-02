@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import PersonaStackCore
 import ServiceManagement
@@ -13,6 +14,8 @@ import Testing
 private actor SettingsAgentTransport: AgentBridgeControlTransport {
     private(set) var operations: [String] = []
     private var localRunning = true
+    private var preparing = false
+    func setPreparing(_ value: Bool) { preparing = value }
     func exchange(_ request: Data) throws -> Data {
         let envelope = try #require(JSONSerialization.jsonObject(with: request) as? [String: Any])
         let operation = try #require(envelope["operation"] as? String)
@@ -31,7 +34,7 @@ private actor SettingsAgentTransport: AgentBridgeControlTransport {
             result = ["active": false]
         case "local_cluster_runtime_status":
             result = ["installed": true, "running": localRunning, "enabled": localRunning,
-                      "kubernetes_available": localRunning, "installer_active": false]
+                      "kubernetes_available": localRunning, "installer_active": preparing]
         default: throw AgentBridgeFailure.invalidRequest
         }
         return try JSONSerialization.data(withJSONObject: [
@@ -42,6 +45,30 @@ private actor SettingsAgentTransport: AgentBridgeControlTransport {
 
 @MainActor
 struct BackgroundSettingsTests {
+    @Test func menuObservesCompletionAfterSetupClosesAndPreservesOfflineRecovery() async throws {
+        let transport = SettingsAgentTransport()
+        let registration = SettingsRegistration()
+        let service = AgentBridgeService(registration: registration, client: .init(transport: transport))
+        let controls = AgentBridgeControls(service: service)
+        let menu = NSMenu()
+        await controls.refreshForMenu(menu)
+        #expect(await transport.operations.isEmpty)
+        menu.addItem(withTitle: "Run Agent Personas on This Mac…", action: nil, keyEquivalent: "")
+        await transport.setPreparing(true)
+        await controls.refreshForMenu(menu)
+        #expect(controls.localState == .preparing)
+        await transport.setPreparing(false)
+        await controls.refreshForMenu(menu)
+        #expect(controls.localState == .running && !controls.localState.needsRecoveryControls)
+        let reads = await transport.operations
+        registration.status = .notRegistered
+        let reopened = AgentBridgeControls(service: service)
+        await reopened.refreshForMenu(menu)
+        #expect(reopened.localState.needsRecoveryControls)
+        #expect(await transport.operations == reads)
+        #expect(registration.status == .notRegistered)
+    }
+
     @Test func independentStopsAndBlockedAdmissionUseOneControlOwner() async throws {
         let suite = UUID().uuidString
         let preferences = try #require(UserDefaults(suiteName: suite))
@@ -60,7 +87,12 @@ struct BackgroundSettingsTests {
         }
         #expect(!controls.busy)
         #expect(await transport.operations.isEmpty)
-        await controls.local(.status)
+        await controls.refreshIfEnabled()
+        #expect(await transport.operations == ["status", "local_cluster_runtime_status"])
+        #expect(controls.localState == .running)
+        await controls.local(.stop) { _ in false }
+        #expect(await transport.operations == ["status", "local_cluster_runtime_status"])
+        #expect(controls.localState == .running)
         #expect(controls.localMessage.contains("running"))
         await controls.external(.stop)
         #expect(controls.admissionPaused && !controls.busy)
@@ -78,6 +110,9 @@ struct BackgroundSettingsTests {
         #expect(!afterExternalStop.contains("local_cluster_runtime_stop"))
         await controls.local(.stop) { $0 == .stop }
         #expect(controls.localMessage.contains("stopped"))
+        #expect(controls.localState == .stopped)
+        await controls.refreshIfEnabled()
+        #expect(controls.localState == .stopped)
         #expect(registration.status == .notRegistered)
         #expect(preferences.bool(forKey: AgentBridgeService.disabledKey))
         let operations = await transport.operations

@@ -48,10 +48,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	err = control.EnsurePrivateDirectory(directory)
-	if err != nil {
-		return err
-	}
+	// Process custody creates the directory without following a symlink
+	// in the support root, before any helper state is touched.
 	owner, err := localcluster.AcquireProcessOwner(directory)
 	if err != nil {
 		return err

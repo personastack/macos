@@ -57,6 +57,53 @@ private final class MCPFixture: @unchecked Sendable {
 }
 
 struct ManagedMCPHarnessTests {
+    @Test func configureThroughAliasFencesRemovalAndPreservesSiblingOnRetry() throws {
+        let live = try MCPFixture(.opencode)
+        let dev = try MCPFixture(.opencode)
+        try live.perform(.configure)
+        let alias = dev.directory.appendingPathComponent("profile")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: live.directory)
+        let shared = alias.appendingPathComponent(live.file.lastPathComponent)
+        let cli = ManagedMCPCLI(harness: .opencode, configurationFiles: [shared], executable: "opencode",
+                                environment: []) { args in
+            guard args[1] == "add" else { return }
+            // Simulate the CLI reading and then replacing the shared file. Removal
+            // between those steps would silently resurrect the retired entry.
+            let before = try String(contentsOf: shared, encoding: .utf8)
+            let removal = DispatchGroup()
+            DispatchQueue.global().async(group: removal) {
+                #expect(throws: ManagedMCPError.changedEntry) { try live.perform(.remove) }
+            }
+            try #require(removal.wait(timeout: .now() + 10) == .success)
+            #expect(try String(contentsOf: shared, encoding: .utf8) == before)
+            let entry = #""\#(args[2])":{"type":"remote","url":"\#(args[5])"},"#
+            let after = before.replacingOccurrences(of: #""servers":{"#, with: #""servers":{"# + entry)
+            try Data(after.utf8).write(to: shared, options: .atomic)
+        }
+        #expect(try cli.perform(.configure, configuration: .lan, preferences: dev.preferences) == .configured)
+        #expect(try live.perform(.check) == .checked)
+        #expect(try live.perform(.remove) == .removed)
+        #expect(try cli.perform(.check, configuration: .lan, preferences: dev.preferences) == .checked)
+        let remaining = try String(contentsOf: shared, encoding: .utf8)
+        #expect(remaining.contains(#""one":{"url":"sibling"}"#))
+        #expect(remaining.contains("// preserve this"))
+    }
+
+    @Test(arguments: ManagedMCPHarness.allCases)
+    func competingRegistrationPreservesTheCurrentEntry(_ harness: ManagedMCPHarness) throws {
+        let fixture = try MCPFixture(harness)
+        try fixture.perform(.configure)
+        let saved = try Data(contentsOf: fixture.file)
+        do {
+            let held = try #require(DesktopMutationLock(destination: fixture.file))
+            defer { withExtendedLifetime(held) {} }
+            #expect(throws: ManagedMCPError.changedEntry) { try fixture.perform(.remove) }
+            #expect(try Data(contentsOf: fixture.file) == saved)
+            #expect(try fixture.perform(.check) == .checked)
+        }
+        #expect(try fixture.perform(.remove) == .removed)
+    }
+
     @Test func geminiSignInUsesAnEmptyWorkspaceAndRemovesItsLauncher() throws {
         let fixture = try MCPFixture(.gemini)
         let stub = fixture.directory.appendingPathComponent("user's gemini")

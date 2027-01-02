@@ -71,7 +71,7 @@ struct IMessageConfiguredURLTransport: AgentBridgeHostedTransport {
         session = DesktopControlNetworkSession.makeWithoutRedirects(configuration: configuration)
     }
     func request(_ request: URLRequest) async throws -> (Data, Int) {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.boundedControlResponse(for: request, limit: IMessageConfiguredGatewayValidation.maximumCommandControlBytes)
         guard let response = response as? HTTPURLResponse,
               data.count <= IMessageConfiguredGatewayValidation.maximumCommandControlBytes else { throw IMessageConfiguredAuthorizationError.unavailable }
         return (data, response.statusCode)

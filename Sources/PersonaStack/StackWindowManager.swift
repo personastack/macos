@@ -113,7 +113,7 @@ final class StackPopoutWindow: NSObject, WKNavigationDelegate, WKUIDelegate, NSW
         self.openExternalURL = openExternalURL
         let configuration = WKWebViewConfiguration()
         if let kind, kind != .stackGraph { PopoutWindowPresentation.advertise(in: configuration) }
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = DesktopWebSession.store
         configuration.applicationNameForUserAgent = "PersonaStackDesktop/1"
         webView = WKWebView(frame: .zero, configuration: configuration)
         downloads = kind == .stackStream ? PopoutDownloads(webView: webView, appURL: url, directory: downloadDirectory) : nil

@@ -110,7 +110,7 @@ func (runner *matrixRunner) Run(ctx context.Context, command nativeCommand) (com
 		runner.calls = append(runner.calls, command)
 		switch command.Operation {
 		case "check_bootstrap":
-			err := repairCommand(command, kubeArguments("-n", "local-path-storage", "rollout", "status", "deployment/local-path-provisioner", "--timeout=90s"), false, false)
+			err := repairCommand(command, kubeArguments("-n", "local-path-storage", "rollout", "status", "deployment/local-path-provisioner", "--timeout=180s"), false, false)
 			if err != nil {
 				runner.t.Fatal(err)
 			}
@@ -154,7 +154,7 @@ func TestRetainedIndependentStartFailureStopsOwnedVMAndKeepsCustody(t *testing.T
 		t.Fatal("independent start failure was cancellation or left VM running")
 	}
 	assertMatrixCustody(t, fixture, before)
-	assertMatrixOperations(t, fixture.calls[before.start:], []RuntimeOperation{"verify_signature", "verify_signature", "inspect_launcher", "probe_vm", "start_vm", "verify_signature", "verify_signature", "inspect_launcher", "stop_vm", "probe_vm", "check_disk_handles"})
+	assertMatrixOperations(t, fixture.calls[before.start:], []RuntimeOperation{"verify_signature", "verify_signature", "inspect_launcher", "probe_vm", "start_vm", "verify_signature", "verify_signature", "inspect_launcher", "probe_vm", "stop_vm", "probe_vm", "check_disk_handles"})
 }
 
 func TestRetainedKubernetesDeadlineExhaustsRetriesWithoutRepair(t *testing.T) {
@@ -186,7 +186,7 @@ func TestRetainedKubernetesDeadlineExhaustsRetriesWithoutRepair(t *testing.T) {
 			}
 			want = append(want, "check_kubernetes", "check_kubernetes")
 			if !running {
-				want = append(want, "verify_signature", "verify_signature", "inspect_launcher", "stop_vm", "probe_vm", "check_disk_handles")
+				want = append(want, "verify_signature", "verify_signature", "inspect_launcher", "probe_vm", "stop_vm", "probe_vm", "check_disk_handles")
 			}
 			assertMatrixOperations(t, fixture.calls[before.start:], want)
 		})

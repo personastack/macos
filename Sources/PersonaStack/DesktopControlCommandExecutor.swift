@@ -7,13 +7,14 @@ import UniformTypeIdentifiers
 @MainActor
 final class DesktopControlCommandExecutor {
     private let logger = Logger(subsystem: "ai.personastack.desktop", category: "desktop-control-cua")
-    private struct Owner: Equatable {
+    private struct Owner: Hashable {
         let installationID: String
         let workspaceID: String
         let configID: String
         let personaID: String
         let runID: String
         let generation: Int64
+        let configVersion: Int64
     }
 
     private struct ConfigScope: Hashable {
@@ -29,7 +30,8 @@ final class DesktopControlCommandExecutor {
 
     private struct Lease {
         let owner: Owner
-        let configVersion: Int64
+        let managed: Bool
+        var configVersion: Int64 { owner.configVersion }
         let token: String
         let cuaSession: String
         var cuaSessionNeedsStart: Bool
@@ -39,6 +41,9 @@ final class DesktopControlCommandExecutor {
 
     private var leaseCuaProxy: (any CuaToolCalling)?
     private let shell: any DesktopShellControlling
+    private let files = DesktopFileService()
+    // Scoped to this gateway connection. A delayed first call cannot revive a finished run.
+    private var finishedRuns: [Owner: ContinuousClock.Instant] = [:]
     private var executionOwners: [UUID: String] = [:]
     private var lease: Lease? { didSet { leaseStateChanged?() } }
     /// Native-only lifecycle signal. This never crosses the WebView bridge.
@@ -114,7 +119,8 @@ final class DesktopControlCommandExecutor {
 
     func diagnostics() async -> DesktopControlDiagnostics {
         let state = await shell.diagnostics()
-        return DesktopControlDiagnostics(activeProcesses: state.activeProcesses, openFileHandles: state.openFileHandles,
+        let fileHandles = await files.openHandleCount
+        return DesktopControlDiagnostics(activeProcesses: state.activeProcesses, openFileHandles: state.openFileHandles + fileHandles,
                                          bufferedOutputBytes: state.bufferedOutputBytes, outputGapsTotal: state.outputGapsTotal)
     }
 
@@ -131,11 +137,9 @@ final class DesktopControlCommandExecutor {
 
     private func beginPresentation(_ frame: DesktopControlFrame, owner: Owner) -> UUID? {
         guard let current = validLease(), current.owner == owner,
-              case .object(let args)? = frame.arguments,
-              case .string(let token)? = args["control_token"], token == current.token,
               let kind = DesktopControlActivityKind(operation: frame.operation) else { return nil }
         let id = UUID()
-        presentedOperations[id] = (token, kind, now())
+        presentedOperations[id] = (current.token, kind, now())
         return id
     }
 
@@ -274,15 +278,19 @@ final class DesktopControlCommandExecutor {
             return await revokeConfig(frame, scope: Self.scope(target), version: version,
                                       binding: BindingScope(config: Self.scope(target), personaID: target.personaID))
         }
-        guard isStatus || !revocationInProgress else {
+        let endsRun: Bool
+        if frame.operation == "desktop_control_release", case .object(let args)? = frame.arguments {
+            endsRun = args["end_run"] == .bool(true)
+        } else { endsRun = false }
+        guard isStatus || endsRun || !revocationInProgress else {
             return Self.failure(frame, "desktop_control_revocation_in_progress", "Another Desktop Control configuration is being cleaned up. Retry after it finishes.")
         }
-        guard isStatus || (!closed && (!unavailable || frame.operation == "desktop_control_release") && nativeVerificationID == nil) else {
+        guard isStatus || endsRun || (!closed && (!unavailable || frame.operation == "desktop_control_release") && nativeVerificationID == nil) else {
             return Self.failure(frame, "desktop_executor_unavailable", "The desktop control service is paused or recovering.")
         }
         let owner = Owner(installationID: target.installationID, workspaceID: target.workspaceID,
                           configID: target.configID, personaID: target.personaID, runID: target.runID,
-                          generation: target.generation)
+                          generation: target.generation, configVersion: target.configVersion ?? 0)
         let scope = Self.scope(target)
         let configVersion = target.configVersion ?? 0
         guard isConfigVersionAuthorized(scope, configVersion) else {
@@ -291,18 +299,6 @@ final class DesktopControlCommandExecutor {
         guard isBindingAuthorized(owner) else {
             return Self.failure(frame, "desktop_control_binding_revoked", "This persona no longer has access to this Desktop Control configuration.")
         }
-        let commandEpoch = leaseEpoch
-        let needsLease = !["desktop_control_acquire", "desktop_control_release", "desktop_control_status"].contains(frame.operation ?? "")
-        let operationActive = needsLease
-        if operationActive {
-            activeOperations += 1
-#if DEBUG
-            signalActiveOperationWaiters()
-#endif
-        }
-        defer { if operationActive { activeOperations -= 1 } }
-        let presentationID = beginPresentation(frame, owner: owner)
-        defer { if let presentationID { presentedOperations.removeValue(forKey: presentationID) } }
         do {
             let result: Any
             switch frame.operation {
@@ -310,31 +306,20 @@ final class DesktopControlCommandExecutor {
                 let ready = !closed && !unavailable && !revocationInProgress && nativeVerificationID == nil
                 result = ["available": ready, "native_executor_ready": ready, "busy": validLease() != nil || nativeVerificationID != nil]
             case "desktop_control_acquire":
-                result = try await acquire(owner, scope: scope, configVersion: configVersion, ownerDisplay: target.ownerDisplay)
-                if validLease()?.owner == owner { leaseOwnerDisplay = target.ownerDisplay }
+                guard frame.arguments == .object([:]) else { throw CommandError.invalidArguments }
+                let token = try await acquire(owner, managed: false, ownerDisplay: target.ownerDisplay)
+                result = ["control_token": token, "expires_in_seconds": 90]
             case "desktop_control_release":
-                try requireLease(owner, arguments: frame.arguments, renew: false)
-                guard await clearExpiredLease() else {
-                    unavailable = true
-                    throw CommandError.executorUnavailable
-                }
+                try await release(frame, owner: owner)
                 result = ["released": true]
-            case "desktop_control_observe", "desktop_control_input", "desktop_control_application",
-                 "desktop_control_window", "desktop_control_clipboard", "desktop_control_browser", "desktop_control_cua":
-                try requireLease(owner, arguments: frame.arguments)
-                result = try await callCua(frame, proxy: proxy)
-            case "desktop_control_execute", "desktop_control_exec_read", "desktop_control_exec_write",
-                 "desktop_control_exec_status", "desktop_control_exec_cancel":
-                try requireLease(owner, arguments: frame.arguments)
-                guard lease?.configVersion == configVersion else { throw CommandError.configurationRevoked }
-                result = try await callShell(frame)
             default:
-                throw CommandError.invalidArguments
+                result = try await perform(frame, owner: owner, proxy: proxy)
             }
             guard isConfigVersionAuthorized(scope, configVersion) else { throw CommandError.configurationRevoked }
             guard isBindingAuthorized(owner) else { throw CommandError.bindingRevoked }
-            if needsLease && commandEpoch != leaseEpoch { throw CommandError.controlRequired }
-            let data = try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed])
+            let data: Data
+            if let encoded = result as? Data { data = encoded }
+            else { data = try JSONSerialization.data(withJSONObject: result, options: [.fragmentsAllowed]) }
             let value = try JSONDecoder().decode(DesktopControlJSONValue.self, from: data)
             return DesktopControlFrame(type: "result", requestID: requestID, result: value)
         } catch is DesktopControlExecution.Expired {
@@ -346,6 +331,8 @@ final class DesktopControlCommandExecutor {
             fenceUncertainSession()
             return Self.failure(frame, "outcome_unknown", "Cua stopped answering after dispatch. Check the desktop before repeating an action.")
         } catch let error as DesktopCuaFailure {
+            return Self.failure(frame, error.code, error.message)
+        } catch let error as DesktopFileError {
             return Self.failure(frame, error.code, error.message)
         } catch let error as DesktopShellError {
             return Self.failure(frame, error.code, error.message)
@@ -361,15 +348,117 @@ final class DesktopControlCommandExecutor {
         cleanupFailureMayRestoreAvailability = true
     }
 
-    private func acquire(_ owner: Owner, scope: ConfigScope, configVersion: Int64,
-                         ownerDisplay: DesktopControlOwnerDisplay?) async throws -> [String: Any] {
+    private func managedRequest(_ frame: DesktopControlFrame, owner: Owner) throws -> Bool {
+        guard case .object(let values)? = frame.arguments, case .string(let token)? = values["control_token"],
+              !token.isEmpty else { throw CommandError.controlRequired }
+        if token != "auto" {
+            guard let current = validLease(), current.token == token else { throw CommandError.controlRequired }
+            guard current.configVersion == owner.configVersion else { throw CommandError.configurationRevoked }
+            guard current.owner == owner else { throw CommandError.controlRequired }
+            return false
+        }
+        guard frame.managedVersion == 1, owner.configVersion > 0, owner.generation > 0,
+              !owner.installationID.isEmpty, !owner.workspaceID.isEmpty, !owner.configID.isEmpty,
+              !owner.runID.isEmpty, !owner.personaID.isEmpty else { throw CommandError.controlRequired }
+        return true
+    }
+
+    private func release(_ frame: DesktopControlFrame, owner: Owner) async throws {
+        let managed = try managedRequest(frame, owner: owner)
+        guard case .object(let args)? = frame.arguments else { throw CommandError.invalidArguments }
+        if let end = args["end_run"] {
+            guard managed, end == .bool(true), !owner.runID.hasPrefix("harness:"), args.count == 2 else {
+                throw CommandError.invalidArguments
+            }
+            // Keep the fence through the longest allowed lease, without
+            // retaining every completed run on a long-lived connection.
+            let instant = now()
+            finishedRuns = finishedRuns.filter { $0.value > instant }
+            finishedRuns[owner] = instant + .seconds(1800)
+            // A run can end while expiry/release is draining this same lease.
+            if cleanupInProgress, cleanupLease?.owner == owner {
+                guard await waitForLeaseCleanup() else { throw CommandError.executorUnavailable }
+                return
+            }
+            // A delayed terminal release must not affect a newer run.
+            guard (failedCleanupLease ?? lease)?.owner == owner else { return }
+        } else {
+            guard args.count == 1, let current = validLease(), current.owner == owner, current.managed == managed else {
+                throw CommandError.controlRequired
+            }
+        }
+        guard await clearExpiredLease() else {
+            unavailable = true
+            throw CommandError.executorUnavailable
+        }
+    }
+
+    private func perform(_ frame: DesktopControlFrame, owner: Owner, proxy: (any CuaToolCalling)?) async throws -> Any {
+        let managed = try managedRequest(frame, owner: owner)
+        let cli: DesktopCLIArguments?
+        let mayStart: Bool
+        switch frame.operation {
+        case "desktop_control_execute", "desktop_control_exec_read", "desktop_control_exec_write",
+             "desktop_control_exec_status", "desktop_control_exec_cancel":
+            cli = try DesktopCLIArguments(operation: frame.operation ?? "", arguments: frame.arguments)
+            mayStart = frame.operation == "desktop_control_execute"
+        case "desktop_control_file":
+            cli = nil
+            mayStart = try DesktopFileService.validate(frame.arguments)
+        default:
+            cli = nil
+            guard proxy != nil, case .object(let values)? = frame.arguments, values.count == 3,
+                  case .string(let name)? = values["tool"], let raw = values["arguments"],
+                  Self.allowedTools(for: frame.operation ?? "").contains(name),
+                  CuaDriverCompatibility.exposedTools.contains(name) else { throw CommandError.invalidArguments }
+            guard case .object(let fields) = raw else { throw CommandError.invalidArguments }
+            let continuation: Set<String> = ["element_token", "target", "capture_id", "scope", "since",
+                                             "snapshot_id", "tab_id", "refresh_target_id"]
+            let targetedPreparation = name == "browser_prepare" && (fields["pid"] != nil || fields["window_id"] != nil)
+            mayStart = !targetedPreparation && continuation.isDisjoint(with: fields.keys) &&
+                ["list_apps", "list_windows", "get_desktop_state", "get_window_state", "active_context",
+                 "get_browser_state", "browser_window_tabs", "get_agent_cursor_state", "clipboard_read",
+                 "clipboard_write", "launch_app", "browser_prepare", "get_config", "health_report",
+                 "check_for_update"].contains(name)
+            if managed && mayStart && validLease() == nil {
+                _ = try Self.cuaArguments(name: name, arguments: raw, controlToken: "preflight")
+            }
+        }
+        if managed && mayStart {
+            // Expiry cleanup must finish before counting this call as active.
+            _ = try await acquire(owner, managed: true, ownerDisplay: frame.target?.ownerDisplay)
+        }
+        guard let current = validLease(), current.owner == owner, current.managed == managed,
+              finishedRuns[owner] == nil else { throw CommandError.controlRequired }
+        try DesktopControlExecution.check()
+        lease?.lastActivity = now()
+        let commandEpoch = leaseEpoch
+        activeOperations += 1
+#if DEBUG
+        signalActiveOperationWaiters()
+#endif
+        defer { activeOperations -= 1 }
+        let presentationID = beginPresentation(frame, owner: owner)
+        defer { if let presentationID { presentedOperations.removeValue(forKey: presentationID) } }
+        let result: Any
+        if let cli { result = try await callShell(cli) }
+        else if frame.operation == "desktop_control_file" {
+            result = try await files.call(frame.arguments, lease: current.token)
+        } else { result = try await callCua(frame, proxy: proxy) }
+        guard isConfigVersionAuthorized(Self.scope(owner), owner.configVersion) else { throw CommandError.configurationRevoked }
+        guard isBindingAuthorized(owner) else { throw CommandError.bindingRevoked }
+        guard commandEpoch == leaseEpoch else { throw CommandError.controlRequired }
+        return result
+    }
+
+    private func acquire(_ owner: Owner, managed: Bool, ownerDisplay: DesktopControlOwnerDisplay?) async throws -> String {
         guard nativeVerificationID == nil else { throw CommandError.executorUnavailable }
+        guard finishedRuns[owner] == nil else { throw CommandError.controlRequired }
         if let active = validLease() {
-            guard active.owner == owner else { throw CommandError.busy }
-            var renewed = active
-            renewed.lastActivity = now()
-            lease = renewed
-            return ["control_token": active.token, "expires_in_seconds": 90]
+            guard active.owner == owner, active.managed == managed else { throw CommandError.busy }
+            lease?.lastActivity = now()
+            leaseOwnerDisplay = ownerDisplay
+            return active.token
         }
         if lease != nil {
             guard await clearExpiredLease() else { throw CommandError.executorUnavailable }
@@ -379,13 +468,14 @@ final class DesktopControlCommandExecutor {
             // Another acquisition can resume between cleanup completion and this
             // continuation. Never replace that newly granted lease.
             guard isBindingAuthorized(owner) else { throw CommandError.bindingRevoked }
+            guard finishedRuns[owner] == nil else { throw CommandError.controlRequired }
             if let active = validLease() {
-                guard active.owner == owner else { throw CommandError.busy }
-                return ["control_token": active.token, "expires_in_seconds": 90]
+                guard active.owner == owner, active.managed == managed else { throw CommandError.busy }
+                return active.token
             }
         }
         guard !closed, !unavailable, !revocationInProgress, nativeVerificationID == nil else { throw CommandError.executorUnavailable }
-        guard isConfigVersionAuthorized(scope, configVersion) else { throw CommandError.configurationRevoked }
+        guard isConfigVersionAuthorized(Self.scope(owner), owner.configVersion) else { throw CommandError.configurationRevoked }
         try DesktopControlExecution.check()
         let token = UUID().uuidString.lowercased()
         let now = now()
@@ -399,10 +489,11 @@ final class DesktopControlCommandExecutor {
             // session ends. A new lease must never reuse that public name.
             return "\(label) · \(sessionID)"
         } ?? sessionID
-        lease = Lease(owner: owner, configVersion: configVersion, token: token,
+        leaseOwnerDisplay = ownerDisplay
+        lease = Lease(owner: owner, managed: managed, token: token,
                       cuaSession: cuaSession, cuaSessionNeedsStart: personaName != nil,
                       started: now, lastActivity: now)
-        return ["control_token": token, "expires_in_seconds": 90]
+        return token
     }
 
     private func revokeConfig(_ frame: DesktopControlFrame, scope: ConfigScope, version: Int64, binding: BindingScope? = nil) async -> DesktopControlFrame {
@@ -476,15 +567,6 @@ final class DesktopControlCommandExecutor {
         return lease
     }
 
-    private func requireLease(_ owner: Owner, arguments: DesktopControlJSONValue?, renew: Bool = true) throws {
-        guard let lease = validLease(), lease.owner == owner,
-              case .object(let values)? = arguments,
-              case .string(let token)? = values["control_token"], token == lease.token else {
-            throw CommandError.controlRequired
-        }
-        if renew { self.lease?.lastActivity = now() }
-    }
-
     private func clearExpiredLease() async -> Bool {
         guard !revocationInProgress else { return false }
         activeRevocations += 1
@@ -522,7 +604,9 @@ final class DesktopControlCommandExecutor {
         // until admitted CUA calls and the owned session have drained.
         leaseEpoch &+= 1
         lease = nil
+        if let closingLease { files.fence(closingLease.token) }
         await shell.requestStopAll()
+        if let closingLease { await files.endLease(closingLease.token) }
         guard await settleOperations() else { unavailable = true; return false }
         guard await shell.closeAll() else { unavailable = true; return false }
         executionOwners.removeAll()
@@ -580,22 +664,30 @@ final class DesktopControlCommandExecutor {
     }
 
     func expireLeaseIfNeeded() async {
-        guard !closed, !revocationInProgress, lease != nil else { return }
+        guard !closed, !revocationInProgress, let current = lease else { return }
+        if !executionOwners.isEmpty, current.started.duration(to: now()) < .seconds(1800) {
+            let state = await shell.diagnostics()
+            guard !closed, !revocationInProgress, lease?.token == current.token else { return }
+            // Quiet commands retain their lease until the hard deadline, even without output polls.
+            if state.activeProcesses > 0 { lease?.lastActivity = now() }
+        }
         guard validLease() == nil else { return }
         if !(await clearExpiredLease()) { unavailable = true }
     }
 
-    private func callShell(_ frame: DesktopControlFrame) async throws -> [String: Any] {
-        let args = try DesktopCLIArguments(operation: frame.operation ?? "", arguments: frame.arguments)
+    private func callShell(_ args: DesktopCLIArguments) async throws -> [String: Any] {
         guard let token = validLease()?.token else { throw CommandError.controlRequired }
         if args.operation == "desktop_control_execute" {
             let (rows, columns) = args.terminalSize
             let started = try await shell.start(command: args.command ?? "", workingDirectory: args.workingDirectory,
-                                                timeout: args.timeout, terminalMode: args.mode, rows: rows, columns: columns)
+                                                timeout: args.timeout, terminalMode: args.mode, rows: rows, columns: columns,
+                                                waitMilliseconds: args.waitMilliseconds)
             let retained = await shell.retainedExecutionIDs()
             executionOwners = executionOwners.filter { retained.contains($0.key) }
             executionOwners[started.executionID] = token
-            return started.resultObject
+            var result = started.resultObject
+            result["working_directory"] = args.workingDirectory
+            return result
         }
         guard let id = args.executionID, executionOwners[id] == token else { throw DesktopShellError.missingExecution }
         switch args.operation {
@@ -761,12 +853,12 @@ final class DesktopControlCommandExecutor {
     private static func allowedTools(for operation: String) -> Set<String> {
         switch operation {
         case "desktop_control_cua": return CuaDriverCompatibility.exposedTools
-        case "desktop_control_observe": return ["get_desktop_state", "get_accessibility_tree", "get_window_state", "get_cursor_position", "get_screen_size", "list_apps", "list_windows", "get_browser_state"]
-        case "desktop_control_input": return ["move_cursor", "click", "double_click", "right_click", "drag", "scroll", "type_text", "press_key", "hotkey", "set_value", "zoom"]
+        case "desktop_control_observe": return ["get_desktop_state", "get_window_state", "list_apps", "list_windows", "get_browser_state", "active_context"]
+        case "desktop_control_input": return ["click", "hover", "drag", "type_text", "press_key", "scroll", "set_value", "run_steps"]
         case "desktop_control_application": return ["launch_app", "bring_to_front", "kill_app", "list_apps"]
         case "desktop_control_window": return ["list_windows", "get_window_state", "set_window_frame", "bring_to_front", "invoke_menu"]
         case "desktop_control_clipboard": return ["clipboard_read", "clipboard_write"]
-        case "desktop_control_browser": return ["browser_prepare", "get_browser_state", "browser_navigate", "browser_click", "browser_type", "browser_pointer", "browser_dialog", "browser_download", "browser_set_input_files"]
+        case "desktop_control_browser": return ["browser_prepare", "get_browser_state", "browser_window_tabs", "select_browser_tab"]
         default: return []
         }
     }

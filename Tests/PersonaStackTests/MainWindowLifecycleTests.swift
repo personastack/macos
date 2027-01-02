@@ -6,6 +6,17 @@ import WebKit
 
 @MainActor
 struct MainWindowLifecycleTests {
+    @Test func personaAndControlSettingsHaveDistinctReadableSidebarLabels() {
+        let pages: [DesktopSettingsSection] = [.desktopControl, .localPersonas, .externalAgents]
+        #expect(pages.map(\.rawValue) == ["Desktop Control", "Run Agent Personas on This Mac", "Hermes and OpenClaw"])
+        for page in pages {
+            let label = NSTextField(labelWithString: page.rawValue)
+            label.font = .systemFont(ofSize: NSFont.systemFontSize)
+            // Reserve space for the sidebar icon and list insets.
+            #expect(label.fittingSize.width + 68 <= DesktopSettingsNavigation.sidebarWidth)
+        }
+    }
+
     @Test func settingsReusesItsOwnWindowAndLeavesMainPageAlone() {
         let fixture = WindowFixture()
         defer { fixture.dispose() }
@@ -74,16 +85,23 @@ struct MainWindowLifecycleTests {
             }
             fixture.host.openDesktopFlow(path: path, query: query)
         }
+        fixture.host.openDesktopFlow(path: "/user/kubernetes/clusters", query: ["setup": "this-mac"])
+        fixture.host.openDesktopFlow(path: "/user/desktop-control", query: [:])
         #expect(fixture.requests.map(\.absoluteString) == [
             "https://example.invalid:8443/user/desktop/skills?direction=download",
             "https://example.invalid:8443/user/desktop/harnesses?harness=codex&mode=remove",
             "https://example.invalid:8443/user/kubernetes/clusters",
-            "https://example.invalid:8443/user/personas"
+            "https://example.invalid:8443/user/personas",
+            "https://example.invalid:8443/user/kubernetes/clusters?setup=this-mac",
+            "https://example.invalid:8443/user/desktop-control"
         ])
+        fixture.host.openDesktopFlow(path: "/user/desktop-control", query: ["setup": "this-mac"])
+        fixture.host.openDesktopFlow(path: "/user/kubernetes/clusters", query: ["setup": "other"])
+        fixture.host.openDesktopFlow(path: "/user/kubernetes/clusters", query: ["setup": "this-mac", "id": "other"])
         fixture.host.openDesktopFlow(path: "/user/kubernetes/clusters", query: ["id": "other"])
         fixture.host.openDesktopFlow(path: "/user/personas", query: ["action": "other"])
         fixture.host.openDesktopFlow(path: "/admin", query: [:])
-        #expect(fixture.requests.count == 4)
+        #expect(fixture.requests.count == 6)
     }
 
     @Test func nativeWindowMenuReopenReattachesRetainedContentAndReturnsToPersonas() {
@@ -121,14 +139,14 @@ struct MainWindowLifecycleTests {
         let current = try AgentBridgePageCommand.parse(["version": "2", "action": "state", "scope": scope])
         for raw in ["https://example.invalid/help", "file:///tmp/example"] {
             let destination = try #require(URL(string: raw))
-            #expect(coordinator.navigationPolicy(for: destination, in: view, mainFrame: true, userActivated: true) == .cancel)
+            #expect(coordinator.navigationPolicy(for: URLRequest(url: destination), in: view, mainFrame: true, userActivated: true) == .cancel)
             _ = try await manager.apply(current, view: view)
         }
         let download = URL(string: "https://my.personastack.ai/user/stacks/assets/download?workspace_id=ws&stack_id=s&asset_id=a")!
-        #expect(coordinator.navigationPolicy(for: download, in: view, mainFrame: true, userActivated: true, downloadRequested: true) == .download)
+        #expect(coordinator.navigationPolicy(for: URLRequest(url: download), in: view, mainFrame: true, userActivated: true, downloadRequested: true) == .download)
         _ = try await manager.apply(current, view: view)
         #expect(external.map(\.host) == ["example.invalid"])
-        #expect(coordinator.navigationPolicy(for: url, in: view, mainFrame: true) == .allow)
+        #expect(coordinator.navigationPolicy(for: URLRequest(url: url), in: view, mainFrame: true) == .allow)
         await #expect(throws: AgentBridgeFailure.scopeChanged) { _ = try await manager.apply(current, view: view) }
     }
 
@@ -146,6 +164,62 @@ struct MainWindowLifecycleTests {
         #expect(fixture.host.webView.window === fixture.window)
         #expect(fixture.window.isVisible)
         #expect(fixture.requests.map(\.path) == ["/user/desktop/harnesses", "/user/personas"])
+    }
+
+    @Test func externalRedirectSharesCookiesAndReturnsOnlyToSelectedOrigin() throws {
+        let app = URL(string: "https://my.personastack.ai/user/personas")!
+        let main = WKWebView()
+        var requests: [(WKWebView, URLRequest)] = []
+        let coordinator = PersonaStackWebView.Coordinator(appURL: app, notificationCoordinator: nil,
+            loadRequest: { requests.append(($0, $1)); return nil },
+            cancelPermissionVerification: {}, openExternalURL: { _ in Issue.record("Lost browser binding") })
+        coordinator.webView = main
+        defer { coordinator.retire() }
+
+        let google = URLRequest(url: URL(string: "https://accounts.google.com/o/oauth2/v2/auth?state=test")!)
+        #expect(coordinator.navigationPolicy(for: google, in: main, mainFrame: false) == .allow)
+        let publicPage = URLRequest(url: URL(string: "https://personastack.ai/docs/")!)
+        #expect(coordinator.navigationPolicy(for: publicPage, in: main, mainFrame: true) == .allow)
+        #expect(requests.isEmpty)
+        #expect(coordinator.navigationPolicy(for: google, in: main, mainFrame: true) == .cancel)
+        let (popup, request) = try #require(requests.first)
+        #expect(popup !== main)
+        #expect(request == google)
+        #expect(popup.configuration.websiteDataStore === main.configuration.websiteDataStore)
+        #expect(popup.configuration.userContentController !== main.configuration.userContentController)
+        for host in ["consent.google.com", "my.personastack.ai.invalid", "my.personastack.ai:8443"] {
+            let hop = URLRequest(url: URL(string: "https://\(host)/continue")!)
+            #expect(coordinator.navigationPolicy(for: hop, in: popup, mainFrame: true, userActivated: true) == .allow)
+        }
+        let callback = URLRequest(url: URL(string: "https://my.personastack.ai/callbacks/integrations/personal-google-account/oauth/callback?code=test&state=test#review")!)
+        #expect(coordinator.navigationPolicy(for: callback, in: popup, mainFrame: false) == .allow)
+        #expect(requests.count == 1)
+        #expect(coordinator.navigationPolicy(for: callback, in: popup, mainFrame: true) == .cancel)
+        #expect(requests.count == 2)
+        #expect(requests.last?.0 === main)
+        #expect(requests.last?.1.url == callback.url)
+        #expect(coordinator.popupWindows.isEmpty)
+    }
+
+    @Test func closingProviderWindowLeavesMainPageAndExplicitPopupsAlone() throws {
+        let app = URL(string: "https://desktop.example/user/integrations")!
+        let main = WKWebView()
+        var loads: [WKWebView] = []
+        let coordinator = PersonaStackWebView.Coordinator(appURL: app, notificationCoordinator: nil,
+            loadRequest: { view, _ in loads.append(view); return nil },
+            cancelPermissionVerification: {}, openExternalURL: { _ in Issue.record("Unexpected browser launch") })
+        coordinator.webView = main
+        defer { coordinator.retire() }
+        let provider = URLRequest(url: URL(string: "https://app.asana.com/-/oauth_authorize")!)
+        #expect(coordinator.navigationPolicy(for: provider, in: main, mainFrame: true) == .cancel)
+        let child = try #require(loads.first)
+        #expect(child !== main)
+        child.window?.close()
+        #expect(coordinator.popupWindows.isEmpty)
+        #expect(child.navigationDelegate == nil)
+        let explicit = try #require(coordinator.makeOAuthPopup(configuration: WKWebViewConfiguration(), present: false))
+        #expect(coordinator.navigationPolicy(for: URLRequest(url: app), in: explicit, mainFrame: true) == .allow)
+        #expect(loads.count == 1)
     }
 
     @Test func oauthWindowsRetireOnNativeAndScriptCloseWithoutAffectingMainView() throws {

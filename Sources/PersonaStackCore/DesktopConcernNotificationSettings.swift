@@ -1,6 +1,6 @@
 import Foundation
 
-/// Concern banners are a local Mac preference. macOS notification authorization
+/// Concern and mention banners are a local Mac preference. macOS notification authorization
 /// and other PersonaStack notifications remain independent.
 public enum DesktopConcernNotificationSettings {
     public static let enabledKey = "desktopConcernNotificationsEnabled"

@@ -22,6 +22,14 @@ extension ManagedMCPCLI {
 
     public func perform(_ action: ManagedMCPAction, configuration: DesktopEnvironmentConfiguration,
                         preferences: UserDefaults = .standard, expectedProfile: String? = nil) throws -> ManagedMCPResult {
+        // OpenCode can write either extension. Both builds discover the same ordered pair.
+        var lock: DesktopMutationLock?
+        if action != .check {
+            guard let file = configurationFiles.first,
+                  let held = DesktopMutationLock(destination: file) else { throw ManagedMCPError.changedEntry }
+            lock = held
+        }
+        defer { withExtendedLifetime(lock) {} }
         let key = ownershipKey(configuration)
         if let expectedProfile, key != expectedProfile { throw ManagedMCPError.changedEntry }
         let endpoint = configuration.mcpEndpointURL

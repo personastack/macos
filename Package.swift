@@ -16,7 +16,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "DesktopCLIProcess"),
-        .target(name: "PersonaStackCore", dependencies: ["Yams", "DesktopCLIProcess"], resources: [.copy("Resources/cua-tools-0.29.1.json")]),
+        .target(name: "PersonaStackCore", dependencies: ["Yams", "DesktopCLIProcess"], resources: [.copy("Resources/cua-tools-0.91.1.json")]),
         .target(name: "IMessageBridgeProbe", dependencies: ["PersonaStackCore"],
                 path: "Experiments/IMessageBridgeProbe/Sources/IMessageBridgeProbe"),
         .executableTarget(name: "PersonaStack", dependencies: ["PersonaStackCore", "IMessageBridgeProbe", .product(name: "Sparkle", package: "Sparkle")],

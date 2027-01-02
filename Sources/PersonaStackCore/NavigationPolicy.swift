@@ -16,6 +16,13 @@ public enum NavigationPolicy {
         return true
     }
 
+    // Displaying the public site does not confer native bridge authority.
+    public static func keepsInMainWindow(_ url: URL, appURL: URL) -> Bool {
+        guard let origin = normalizedOrigin(url) else { return false }
+        return origin == normalizedOrigin(appURL) || origin == "https://my.personastack.ai" ||
+            origin == "https://personastack.ai"
+    }
+
     public static func isAppHost(_ host: String?) -> Bool {
         guard let host = host?.lowercased() else { return false }
         return appHosts.contains(host) || host.hasSuffix(".personastack.ai")

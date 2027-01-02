@@ -19,7 +19,7 @@ public struct HarnessActivityCredential: Codable, Sendable {
 
 /// Activity credentials never enter plugin files, command arguments, or connection listings.
 public struct HarnessActivityKeychain: Sendable {
-    private static let service = "ai.personastack.desktop.harness-activity"
+    let service: String
     private static let collectionAccount = "all-connections"
     private static let mutationLock = NSLock()
 
@@ -27,15 +27,17 @@ public struct HarnessActivityKeychain: Sendable {
         var credentials: [String: HarnessActivityCredential] = [:]
     }
 
-    public init() {}
+    public init(build: DesktopBuild = .current) {
+        service = build.rawValue + ".harness-activity"
+    }
     private func query(_ connectionID: String) throws -> [String: Any] {
         guard UUID(uuidString: connectionID) != nil else { throw LocalSessionError.invalidRequest }
-        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service,
+        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                 kSecAttrAccount as String: connectionID.lowercased(), kSecAttrSynchronizable as String: false]
     }
 
     private func collectionQuery() -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service,
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
          kSecAttrAccount as String: Self.collectionAccount, kSecAttrSynchronizable as String: false]
     }
 
@@ -93,6 +95,11 @@ public struct HarnessActivityKeychain: Sendable {
     }
 
     public func read(_ connectionID: String) throws -> HarnessActivityCredential {
+        guard let credential = try readIfPresent(connectionID) else { throw LocalSessionError.unsafeFiles }
+        return credential
+    }
+
+    public func readIfPresent(_ connectionID: String) throws -> HarnessActivityCredential? {
         guard UUID(uuidString: connectionID) != nil else { throw LocalSessionError.invalidRequest }
         let account = connectionID.lowercased()
         if let collection = try loadCollection(), let credential = collection.credentials[account],
@@ -107,7 +114,9 @@ public struct HarnessActivityKeychain: Sendable {
         attributes[kSecMatchLimit as String] = kSecMatchLimitOne
         attributes[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
         var result: CFTypeRef?
-        guard SecItemCopyMatching(attributes as CFDictionary, &result) == errSecSuccess, let data = result as? Data,
+        let status = SecItemCopyMatching(attributes as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data,
               let credential = try? JSONDecoder().decode(HarnessActivityCredential.self, from: data),
               credential.connectionID.lowercased() == connectionID.lowercased() else { throw LocalSessionError.unsafeFiles }
         return credential

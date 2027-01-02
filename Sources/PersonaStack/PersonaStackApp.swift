@@ -40,6 +40,7 @@ struct PersonaStackApp: App {
         return image
     }()
     init() {
+        Task { await AgentBridgeControls.shared.refreshIfEnabled() }
         let registrationService = DesktopLoginItemRegistration.Service.current
         let loginRegistration = Task { @MainActor in await DesktopLoginItemRegistration.reconcileAtLaunch(service: registrationService) }
         let foregroundUpdateRelaunch = UserDefaults.standard.bool(forKey: DesktopUpdater.foregroundUpdateRelaunchKey)
@@ -66,7 +67,7 @@ struct PersonaStackApp: App {
     }
 
     var body: some Scene {
-        Window("PersonaStack", id: "personastack-main") {
+        Window(DesktopBuild.isDev ? "PersonaStack Dev" : "PersonaStack", id: "personastack-main") {
             ZStack(alignment: .topTrailing) {
                 PersonaStackWebView(url: serverSettings.appPageURL, applicationDelegate: terminationDelegate)
                     .id(serverSettings.generation)
@@ -110,6 +111,10 @@ struct PersonaStackApp: App {
             DesktopControlMenu()
         } label: {
             DesktopControlStatusIcon(image: menuBarIcon)
+                .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { event in
+                    guard let menu = event.object as? NSMenu else { return }
+                    Task { await AgentBridgeControls.shared.refreshForMenu(menu) }
+                }
         }
         .menuBarExtraStyle(.menu)
 
@@ -244,15 +249,16 @@ final class MainWebViewHost {
     }
 
     init(appURL: URL, loadPage: Bool = true, resumePermissionSetup: Bool = false,
-         requestNotifications: Bool = true,
+         requestNotifications: Bool = true, build: DesktopBuild = .current,
          authorizeNotifications: @escaping () -> Void = { DesktopNotificationCoordinator.shared.requestAuthorization() },
          coordinator suppliedCoordinator: PersonaStackWebView.Coordinator? = nil) {
         let coordinator = suppliedCoordinator ?? PersonaStackWebView.Coordinator(appURL: appURL)
         let configuration = WKWebViewConfiguration()
         WindowPresentation.configureWebView(configuration)
-        configuration.websiteDataStore = .default()
+        configuration.websiteDataStore = DesktopWebSession.store(for: build)
         configuration.preferences.isFraudulentWebsiteWarningEnabled = true
         configuration.userContentController.add(coordinator, name: "personastackConcern")
+        configuration.userContentController.add(coordinator, name: "personastackMention")
         configuration.userContentController.addUserScript(WKUserScript(
             source: "window.personastackConcernNavigation = true; window.personastackConcernPresentation = true;",
             injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -262,6 +268,8 @@ final class MainWebViewHost {
         configuration.userContentController.addScriptMessageHandler(LocalSessionManager.shared, contentWorld: .page, name: "personastackLocalSession")
         configuration.userContentController.addScriptMessageHandler(AgentBridgeSetupManager.shared, contentWorld: .page, name: "personastackAgentBridge")
         configuration.userContentController.addScriptMessageHandler(LocalClusterSetupManager.shared, contentWorld: .page, name: "personastackLocalCluster")
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.personastackSkillPaging = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         configuration.userContentController.addScriptMessageHandler(DesktopSkillsManager.shared, contentWorld: .page, name: "personastackSkills")
         configuration.userContentController.addScriptMessageHandler(DesktopControlSetupManager.shared, contentWorld: .page, name: "personastackDesktopControl")
         configuration.userContentController.addScriptMessageHandler(IMessageSetupManager.shared, contentWorld: .page, name: IMessageSetupManager.bridgeName)
@@ -271,6 +279,7 @@ final class MainWebViewHost {
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         coordinator.webView = webView
+        coordinator.refreshMentionPreference()
         ChatWindowManager.shared.register(webView, appURL: appURL)
         StackWindowManager.shared.register(webView, appURL: appURL)
         LocalSessionManager.shared.register(webView, appURL: appURL)
@@ -304,13 +313,19 @@ final class MainWebViewHost {
     }
 
     func openDesktopFlow(path: String, query: [String: String]) {
-        let agentPage = query.isEmpty && ["/user/kubernetes/clusters", "/user/personas"].contains(path)
+        let agentPage = (query.isEmpty && ["/user/kubernetes/clusters", "/user/personas", "/user/desktop-control"].contains(path))
+            || (path == "/user/kubernetes/clusters" && query == ["setup": "this-mac"])
         guard agentPage || ["/user/desktop/harnesses", "/user/desktop/skills"].contains(path),
               var components = URLComponents(url: coordinator.appURL, resolvingAgainstBaseURL: false) else { return }
         components.path = path
         components.queryItems = query.isEmpty ? nil : query.sorted(by: { $0.key < $1.key }).map { URLQueryItem(name: $0.key, value: $0.value) }
         components.fragment = nil
         guard let url = components.url else { return }
+        if path == "/user/desktop-control" {
+            resetOnNextOpen = false
+            coordinator.openDesktopControlSetup(at: url)
+            return
+        }
         navigate(to: url)
     }
 
@@ -355,7 +370,7 @@ final class MainWebViewHost {
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
-        for name in ["personastackConcern", "personastackChat", "personastackStack", "personastackLocalSession", "personastackAgentBridge", "personastackLocalCluster", "personastackSkills", "personastackDesktopControl", IMessageSetupManager.bridgeName] {
+        for name in ["personastackConcern", "personastackMention", "personastackChat", "personastackStack", "personastackLocalSession", "personastackAgentBridge", "personastackLocalCluster", "personastackSkills", "personastackDesktopControl", IMessageSetupManager.bridgeName] {
             webView.configuration.userContentController.removeScriptMessageHandler(forName: name)
         }
         webView.removeFromSuperview()
@@ -428,11 +443,14 @@ struct PersonaStackWebView: NSViewRepresentable {
         let appURL: URL
         let loadRecovery = MainWebViewLoadRecovery()
         var onDocumentLoaded: (() -> Void)?
+        private var desktopSetup: (navigation: AnyObject, destination: URL)?
+        private var recentMentions: [String] = []
         private let scheduleNotification: (UNNotificationRequest) -> Void
         private let concernNotificationsEnabled: () -> Bool
         private let cancelPermissionVerification: () -> Void
         private let loadRequest: @MainActor (WKWebView, URLRequest) -> AnyObject?
         private(set) var popupWindows: [ObjectIdentifier: NSWindow] = [:]
+        private var redirectWindows: Set<ObjectIdentifier> = []
         private(set) var isRetired = false
         private(set) var documentGeneration = UUID()
         private let mediaPermission: DesktopMediaCapturePermission
@@ -470,10 +488,51 @@ struct PersonaStackWebView: NSViewRepresentable {
             }
         }
 
+        func openDesktopControlSetup(at url: URL) {
+            guard !isRetired, let webView, ChatWindowCommand.sameOrigin(url, appURL),
+                  url.path == "/user/desktop-control", url.query == nil, url.fragment == nil else { return }
+            if !webView.isLoading, webView.url == url {
+                presentDesktopSetup(in: webView, at: url)
+            } else {
+                start(url, openingDesktopSetup: true)
+            }
+        }
+
+        // The hosted page owns workspace checks, form validation and consent.
+        // Only open its existing Add action, never Continue setup or Check Again.
+        private func presentDesktopSetup(in view: WKWebView, at url: URL) {
+            view.callAsyncJavaScript("""
+                if (location.href !== destination) return;
+                const add = document.querySelector('button[data-desktop-control-add][aria-controls="desktop-control-setup-modal"]');
+                const refresh = document.querySelector('[data-desktop-control-refresh]');
+                if (!add || !refresh) return;
+                const open = () => {
+                    if (location.href !== destination || !add.isConnected || add.hidden || add.disabled ||
+                        add.dataset.resumeSetup || add.textContent.trim() !== 'Add this Computer' ||
+                        document.querySelector('#desktop-control-setup-modal.show')) return;
+                    add.click();
+                };
+                if (!refresh.hasAttribute('aria-busy')) return open();
+                const observer = new MutationObserver(() => {
+                    if (refresh.hasAttribute('aria-busy')) return;
+                    observer.disconnect();
+                    open();
+                });
+                observer.observe(refresh, { attributes: true, attributeFilter: ['aria-busy'] });
+                window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+                """, arguments: ["destination": url.absoluteString], in: nil, in: .page, completionHandler: nil)
+        }
+
         func start(_ url: URL) {
+            start(url, openingDesktopSetup: false)
+        }
+
+        private func start(_ url: URL, openingDesktopSetup: Bool) {
             guard !isRetired, let webView else { return }
+            desktopSetup = nil
             let request = URLRequest(url: url)
             guard let navigation = loadRequest(webView, request) else { return }
+            if openingDesktopSetup { desktopSetup = (navigation, url) }
             loadRecovery.navigationStarted(navigation)
         }
 
@@ -489,6 +548,7 @@ struct PersonaStackWebView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             guard webView === self.webView, let navigation else { return }
+            if desktopSetup?.navigation !== navigation { desktopSetup = nil }
             invalidateDocumentVerification()
             loadRecovery.navigationStarted(navigation)
         }
@@ -496,10 +556,18 @@ struct PersonaStackWebView: NSViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             guard webView === self.webView, let navigation else { return }
             loadRecovery.navigationSucceeded(navigation)
+            refreshMentionPreference()
             onDocumentLoaded?()
+            if let setup = desktopSetup, setup.navigation === navigation {
+                desktopSetup = nil
+                if webView.url == setup.destination { presentDesktopSetup(in: webView, at: setup.destination) }
+            }
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            if let host = webView.url?.host {
+                popupWindows[ObjectIdentifier(webView)]?.title = host
+            }
             guard webView === self.webView else { return }
             IMessageSetupManager.shared.documentCommitted(webView)
         }
@@ -523,6 +591,12 @@ struct PersonaStackWebView: NSViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "personastackMention" {
+                guard let webView, message.webView === webView else { return }
+                handleMentionMessage(isMainFrame: message.frameInfo.isMainFrame, body: message.body,
+                                     origin: Self.url(for: message.frameInfo.securityOrigin))
+                return
+            }
             handleConcernMessage(
                 name: message.name,
                 isMainFrame: message.frameInfo.isMainFrame,
@@ -530,6 +604,43 @@ struct PersonaStackWebView: NSViewRepresentable {
                 body: message.body,
                 appURL: Self.url(for: message.frameInfo.securityOrigin)
             )
+        }
+
+        private var mentionPreferenceScript: String?
+
+        func refreshMentionPreference() {
+            guard !isRetired, let webView,
+                  let origin = URL(string: "/", relativeTo: appURL)?.absoluteString,
+                  let encoded = try? JSONEncoder().encode(origin) else { return }
+            let script = "if (location.origin === new URL(\(String(decoding: encoded, as: UTF8.self))).origin) { window.personastackMentionEnabled = \(concernNotificationsEnabled()); }"
+            if script != mentionPreferenceScript {
+                let controller = webView.configuration.userContentController
+                if let previous = mentionPreferenceScript {
+                    let retained = controller.userScripts.filter { $0.source != previous }
+                    controller.removeAllUserScripts()
+                    for item in retained { controller.addUserScript(item) }
+                }
+                controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+                mentionPreferenceScript = script
+            }
+            // Also refresh the active page and restored back/forward cache entries.
+            if let url = webView.url, ChatWindowCommand.sameOrigin(url, appURL) {
+                webView.evaluateJavaScript(script, completionHandler: nil)
+            }
+        }
+
+        func handleMentionMessage(isMainFrame: Bool, body: Any, origin: URL?) {
+            guard !isRetired, concernNotificationsEnabled(), isMainFrame, let origin, ChatWindowCommand.sameOrigin(origin, appURL),
+                  let mention = NotificationBridge.Mention(body: body, appURL: appURL),
+                  !recentMentions.contains(mention.reference) else { return }
+            recentMentions.append(mention.reference)
+            if recentMentions.count > 512 { recentMentions.removeFirst() }
+            let content = UNMutableNotificationContent()
+            content.title = "Stack Stream mention"
+            content.body = "You were mentioned in a Stack Stream."
+            content.sound = .default
+            content.userInfo = mention.info
+            scheduleNotification(UNNotificationRequest(identifier: mention.identifier, content: content, trigger: nil))
         }
 
         func handleConcernMessage(name: String, isMainFrame: Bool, host: String?, body: Any, appURL messageURL: URL? = nil) {
@@ -566,18 +677,17 @@ struct PersonaStackWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let url = navigationAction.request.url else { return .cancel }
-            return navigationPolicy(for: url, in: webView,
+            navigationPolicy(for: navigationAction.request, in: webView,
                 mainFrame: navigationAction.targetFrame?.isMainFrame == true,
                 newWindow: navigationAction.targetFrame == nil,
                 userActivated: navigationAction.navigationType == .linkActivated,
                 downloadRequested: navigationAction.shouldPerformDownload)
         }
 
-        func navigationPolicy(for url: URL, in webView: WKWebView, mainFrame: Bool,
+        func navigationPolicy(for request: URLRequest, in webView: WKWebView, mainFrame: Bool,
                               newWindow: Bool = false, userActivated: Bool = false,
                               downloadRequested: Bool = false) -> WKNavigationActionPolicy {
-            guard !isRetired else { return .cancel }
+            guard !isRetired, let url = request.url else { return .cancel }
 
             if NavigationPolicy.shouldDownload(url, requested: downloadRequested, appURL: appURL) {
                 return .download
@@ -591,10 +701,34 @@ struct PersonaStackWebView: NSViewRepresentable {
                 return .cancel
             }
 
-            if NavigationPolicy.shouldOpenInDefaultBrowser(
-                url,
-                linkWasUserActivated: userActivated,
-                appURL: appURL
+            let isWebURL = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            if mainFrame, isWebURL, NavigationPolicy.canLoadInWebView(url) {
+                let id = ObjectIdentifier(webView)
+                if redirectWindows.contains(id), request.httpMethod == "GET",
+                   NavigationPolicy.keepsInApp(url, appURL: appURL) {
+                    // Resume once in the original document host, including query and fragment.
+                    popupWindows[id]?.close()
+                    start(url)
+                    self.webView?.window?.makeKeyAndOrderFront(nil)
+                    return .cancel
+                }
+                if popupWindows[id] != nil { return .allow }
+
+                if webView === self.webView, !NavigationPolicy.keepsInMainWindow(url, appURL: appURL) {
+                    if userActivated && !NavigationPolicy.isGoogleOAuthURL(url) {
+                        openExternalURL(url)
+                    } else {
+                        // Share callback cookies without installing the main view's native bridges.
+                        let configuration = WKWebViewConfiguration()
+                        configuration.websiteDataStore = webView.configuration.websiteDataStore
+                        if let popup = makeOAuthPopup(configuration: configuration, redirectHost: url.host) {
+                            _ = loadRequest(popup, request)
+                        }
+                    }
+                    return .cancel
+                }
+            } else if NavigationPolicy.shouldOpenInDefaultBrowser(
+                url, linkWasUserActivated: userActivated, appURL: appURL
             ) {
                 openExternalURL(url)
                 return .cancel
@@ -646,7 +780,7 @@ struct PersonaStackWebView: NSViewRepresentable {
             return makeOAuthPopup(configuration: configuration)
         }
 
-        func makeOAuthPopup(configuration: WKWebViewConfiguration, present: Bool = true) -> WKWebView? {
+        func makeOAuthPopup(configuration: WKWebViewConfiguration, redirectHost: String? = nil, present: Bool = true) -> WKWebView? {
             guard !isRetired else { return nil }
             WindowPresentation.configureWebView(configuration)
             let popup = WKWebView(frame: .zero, configuration: configuration)
@@ -656,7 +790,8 @@ struct PersonaStackWebView: NSViewRepresentable {
             let controller = NSViewController()
             controller.view = popup
             let window = NSWindow(contentViewController: controller)
-            window.title = "Sign in with Google"
+            window.title = redirectHost ?? "Sign in with Google"
+            if redirectHost != nil { redirectWindows.insert(ObjectIdentifier(popup)) }
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.setContentSize(NSSize(width: 520, height: 700))
@@ -674,6 +809,7 @@ struct PersonaStackWebView: NSViewRepresentable {
             guard let window = notification.object as? NSWindow,
                   let popup = window.contentViewController?.view as? WKWebView,
                   popupWindows.removeValue(forKey: ObjectIdentifier(popup)) != nil else { return }
+            redirectWindows.remove(ObjectIdentifier(popup))
             popup.stopLoading()
             popup.navigationDelegate = nil
             popup.uiDelegate = nil
@@ -683,6 +819,7 @@ struct PersonaStackWebView: NSViewRepresentable {
         func retire() {
             guard !isRetired else { return }
             isRetired = true
+            desktopSetup = nil
             onDocumentLoaded = nil
             loadRecovery.reset()
             invalidateDocumentVerification()
@@ -748,5 +885,17 @@ struct PersonaStackWebView: NSViewRepresentable {
         func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
             DesktopDownloadNotice.shared.failed(ObjectIdentifier(download))
         }
+    }
+}
+
+
+@MainActor
+enum DesktopWebSession {
+    // Preserve existing production cookies. All Dev windows share one separate persistent store.
+    static let store = store(for: DesktopBuild.current)
+
+    static func store(for build: DesktopBuild) -> WKWebsiteDataStore {
+        guard build == .dev else { return .default() }
+        return WKWebsiteDataStore(forIdentifier: UUID(uuidString: "72877C47-64B2-4B12-AAB3-C3D39504A603")!)
     }
 }

@@ -8,11 +8,18 @@ public enum DesktopLoginItemRegistration {
     public static let firstLaunchHandledKey = "desktopLoginItemFirstLaunchHandled"
     public static let crashRecoveryMigrationHandledKey = "desktopCrashRecoveryLoginMigrationHandled"
     public static let errorKey = "desktopControlLoginItemError"
-    public static let crashRecoveryAgentPlistName = "ai.personastack.desktop.crash-recovery.plist"
-    public static let approvalMessage = "Allow PersonaStack in System Settings → General → Login Items & Extensions."
+    public static let crashRecoveryAgentPlistName = crashRecoveryAgentName(for: .current)
+
+    static func crashRecoveryAgentName(for build: DesktopBuild) -> String {
+        build.rawValue + ".crash-recovery.plist"
+    }
+    public static let approvalMessage = "Allow \(DesktopBuild.displayName) in System Settings → General → Login Items & Extensions."
+    public nonisolated static let applicationsMessage = DesktopBuild.isDev
+        ? "Move PersonaStack Dev to Applications and reopen it."
+        : "Install PersonaStack in Applications with the PersonaStack installer. Then reopen the app."
     private static let legacyApprovalMessage = "Allow PersonaStack in System Settings → General → Login Items."
     public static let unconfirmedMessage = "macOS has not confirmed Launch at Login registration. Retry setup or review General → Login Items & Extensions."
-    public static let invalidSignatureMessage = "The current PersonaStack app has no valid bundle signature. macOS cannot register its login service. An enabled entry in Settings may belong to an older installation."
+    public static let invalidSignatureMessage = "The current \(DesktopBuild.displayName) app has no valid bundle signature. macOS cannot register its login service. An enabled entry in Settings may belong to an older installation."
 
     /// Identifies the registered executable, path and agent definition. This is
     /// a reconciliation receipt, never evidence of approval or authorization.
@@ -184,7 +191,7 @@ public enum DesktopLoginItemRegistration {
         case .ready: break
         case .applicationsRequired:
             throw CocoaError(.fileReadNoPermission, userInfo: [NSLocalizedDescriptionKey:
-                "Install PersonaStack in Applications with the PersonaStack installer. Then reopen the app."])
+                applicationsMessage])
         case .signatureRequired:
             throw CocoaError(.fileReadNoPermission, userInfo: [NSLocalizedDescriptionKey: invalidSignatureMessage])
         }
@@ -288,13 +295,18 @@ public enum DesktopLoginItemRegistration {
         public let underlying: any Error
     }
 
-    public static func hasValidBundleSignature(bundleURL: URL = Bundle.main.bundleURL) -> Bool {
+    public static func hasValidBundleSignature(bundleURL: URL = Bundle.main.bundleURL,
+                                               expectedIdentifier: String = DesktopBuild.bundleID) -> Bool {
         var code: SecStaticCode?
+        var requirement: SecRequirement?
         guard bundleURL.pathExtension == "app",
+              Bundle(url: bundleURL)?.bundleIdentifier == expectedIdentifier,
+              SecRequirementCreateWithString("identifier \"\(expectedIdentifier)\"" as CFString, [], &requirement) == errSecSuccess,
+              let requirement,
               SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &code) == errSecSuccess,
               let code else { return false }
         return SecStaticCodeCheckValidity(code,
-            SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures), nil) == errSecSuccess
+            SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures), requirement) == errSecSuccess
     }
 
     /// Called in the installing user's session after quitting the app. Removing

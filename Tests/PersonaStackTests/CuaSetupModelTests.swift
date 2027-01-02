@@ -18,8 +18,8 @@ private final class CuaSetupOperationsFixture {
             self.calls.append("observe")
             if let error = self.observeError { throw error }
             return self.readiness
-        }, install: { progress in
-            self.calls.append("install")
+        }, install: { updating, progress in
+            self.calls.append(updating ? "update" : "install")
             if !self.hasBundle {
                 await progress(.downloading)
                 self.downloads += 1
@@ -88,6 +88,7 @@ func cuaSetupDecisionTableHasOneActionFromCurrentObservation() async {
     let rows: [(CuaSetupReadiness, CuaSetupModel.PrimaryAction, String, Bool)] = [
         (.unknown, .check, "Check Again", false),
         (.absent, .install, "Install CUA", false),
+        (.updateAvailable, .install, "Update CUA", true),
         (.installed, .check, "Check Again", true),
         (.stopped, .start, "Start CUA", true),
         (permissions, .permissions, "Grant CUA Permissions", true),
@@ -158,7 +159,7 @@ func cuaSetupInstallFailureRetryGrantAndFinishReuseCompletedWork() async {
     model.permissions()
     #expect(model.operation == "Requesting CUA permissions")
     await model.waitForOperation()
-    #expect(model.ready && model.primaryLabel == "Connect PersonaStack")
+    #expect(model.ready && model.primaryLabel == "Enable Desktop Control")
     var completions = 0
     model.verifyForFinish { completions += 1 }
     #expect(!model.ready && model.busy)
@@ -278,7 +279,7 @@ func cuaSetupDownloadChecksumCanRetryButInvalidExistingBundleRequiresRecheck() a
             ? .unavailable(installed: true, message: CuaDriverInstallError.checksumMismatch.localizedDescription)
             : .absent
         var operations = fixture.operations
-        operations.install = { _ in throw CuaDriverInstallError.checksumMismatch }
+        operations.install = { _, _ in throw CuaDriverInstallError.checksumMismatch }
         let model = CuaSetupModel(operations: operations)
         model.install()
         await model.waitForOperation()
@@ -306,7 +307,7 @@ func cuaSetupBusyRejectsDuplicateAndDifferentActions() async {
     let fixture = CuaSetupOperationsFixture()
     let gate = CuaSetupGate()
     var operations = fixture.operations
-    operations.install = { _ in fixture.calls.append("install"); await gate.suspend() }
+    operations.install = { _, _ in fixture.calls.append("install"); await gate.suspend() }
     fixture.readiness = .ready
     let model = CuaSetupModel(operations: operations)
     model.install()
@@ -330,7 +331,7 @@ func cuaSetupProgressIsVisibleAndPreservesInstalledStageAfterFailedStart() async
     let download = CuaSetupGate()
     let start = CuaSetupGate()
     var operations = fixture.operations
-    operations.install = { progress in
+    operations.install = { _, progress in
         await progress(.downloading)
         await download.suspend()
         await progress(.installed)
@@ -362,7 +363,7 @@ func cuaSetupCancelReopenFencesEverySuspendedOperationAndOldProgress() async {
         let gate = CuaSetupGate()
         var operations = fixture.operations
         if action == .install {
-            operations.install = { progress in
+            operations.install = { _, progress in
                 fixture.calls.append("install")
                 await progress(.downloading)
                 await gate.suspend()
@@ -427,7 +428,7 @@ func cuaSetupFinishRechecksRevokedPermissionsBeforeRunningContinuation() async {
     model.reset(connecting: true)
     model.refresh()
     await model.waitForOperation()
-    #expect(model.ready && model.primaryLabel == "Connect PersonaStack")
+    #expect(model.ready && model.primaryLabel == "Enable Desktop Control")
     fixture.readiness = .permissions(CuaSetupOperationsFixture.missingAccessibility)
     var completions = 0
     model.verifyForFinish { completions += 1 }
@@ -462,7 +463,7 @@ func cuaSetupCloudFailureKeepsCuaReadyAndOffersReturnWithoutDeadConnect() async 
     model.refresh()
     await model.waitForOperation()
     model.beginConnection()
-    #expect(model.connectingToCloud && model.message.contains("Connecting"))
+    #expect(model.connectingToCloud && model.message.contains("Enabling Desktop Control"))
     model.install()
     model.permissions()
     model.check()
@@ -479,4 +480,20 @@ func cuaSetupCloudFailureKeepsCuaReadyAndOffersReturnWithoutDeadConnect() async 
     await model.waitForOperation()
     #expect(completions == 0 && fixture.calls == ["observe"])
     #expect(model.message == "Connection result could not be confirmed.")
+}
+
+@Test @MainActor
+func cuaSetupOnlyUpdatesThePreviousPinOnExplicitLocalAction() async {
+    let fixture = CuaSetupOperationsFixture()
+    fixture.readiness = .updateAvailable
+    let model = CuaSetupModel(operations: fixture.operations)
+    model.refresh()
+    await model.waitForOperation()
+    model.check()
+    await model.waitForOperation()
+    #expect(fixture.calls == ["observe", "observe"])
+    #expect(model.primaryLabel == "Update CUA")
+    model.install()
+    await model.waitForOperation()
+    #expect(fixture.calls == ["observe", "observe", "update", "observe"])
 }

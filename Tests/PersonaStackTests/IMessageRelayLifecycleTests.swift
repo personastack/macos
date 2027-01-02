@@ -137,8 +137,21 @@ func iMessageRelayLifecycleStartupKeepsEachFamilySeparate(desktop: Bool, iMessag
         }
     }
     #expect(fixture.runtime.hasDesktopControlIntentForTesting == desktop)
+    #expect(fixture.runtime.needsDesktopControlSetup == !desktop)
     #expect(await fixture.installer.installs == 0)
     #expect(await fixture.service.calls == 0)
+    await fixture.runtime.shutdownForQuit()
+}
+
+@Test @MainActor
+func desktopMenuOffersSetupAfterRemovingTheLastConfiguration() async throws {
+    let fixture = try IMessageLifecycleFixture()
+    let generation = try fixture.runtime.beginResume()
+    var offers = 0
+    try await fixture.runtime.resume(generation: generation) { offers += 1 }
+    #expect(offers == 1 && !fixture.runtime.isCurrentLifecycle(generation))
+    #expect(!fixture.runtime.hasActiveInstallation)
+    await fixture.assertNoCua()
     await fixture.runtime.shutdownForQuit()
 }
 

@@ -14,6 +14,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 )
 
 type runtimeFixture struct {
@@ -25,6 +28,7 @@ type runtimeFixture struct {
 	fetched         []Component
 	failOperation   RuntimeOperation
 	openHandles     bool
+	releasingDisk   bool
 	start           func(context.Context) error
 	unreadyChecks   int
 	requireMetadata bool
@@ -119,13 +123,20 @@ func TestBundleVerificationPassesInlinePinnedRequirements(t *testing.T) {
 	if len(fixture.calls) != 3 {
 		t.Fatalf("unexpected signature operations: %+v", fixture.calls)
 	}
+	identifier := "ai.personastack.desktop"
+	if buildinfo.Current() == buildinfo.Dev {
+		identifier += ".dev"
+	}
 	for index, identity := range []struct{ path, identifier string }{
-		{fixture.runtime.options.BundleDirectory, "ai.personastack.desktop"},
-		{fixture.runtime.lima, "ai.personastack.desktop.lima"},
+		{fixture.runtime.options.BundleDirectory, identifier},
+		{fixture.runtime.lima, identifier + ".lima"},
 	} {
 		// codesign treats unprefixed requirement text as a filename. Keep the
 		// complete security requirement while selecting its inline-text form.
 		requirement := `=anchor apple generic and certificate leaf[subject.OU] = "5T2T8KL852" and certificate leaf = H"bbafb291a3d54ff75ea476a66b60878a81754e4d" and identifier "` + identity.identifier + `"`
+		if buildinfo.Current() == buildinfo.Dev {
+			requirement = `=identifier "` + identity.identifier + `"`
+		}
 		want := []string{"--verify", "--strict", "--deep", "--test-requirement", requirement, identity.path}
 		call := fixture.calls[index]
 		if call.Operation != "verify_signature" || call.Executable != "/usr/bin/codesign" || !reflect.DeepEqual(call.Arguments, want) || call.Input != nil || call.Capture {
@@ -164,6 +175,12 @@ func (fixture *runtimeFixture) Run(ctx context.Context, command nativeCommand) (
 		if command.Executable != "/usr/bin/codesign" {
 			return commandOutput{}, fmt.Errorf("unexpected signature executable")
 		}
+		if buildinfo.Current() == buildinfo.Dev {
+			if !strings.HasPrefix(command.Arguments[4], `=identifier "ai.personastack.desktop.dev`) {
+				return commandOutput{}, fmt.Errorf("wrong Dev signature requirement")
+			}
+			return commandOutput{}, nil
+		}
 		if !strings.Contains(strings.Join(command.Arguments, " "), `certificate leaf = H"bbafb291a3d54ff75ea476a66b60878a81754e4d"`) {
 			return commandOutput{}, fmt.Errorf("missing persistent certificate pin")
 		}
@@ -199,7 +216,8 @@ func (fixture *runtimeFixture) Run(ctx context.Context, command nativeCommand) (
 		fixture.running = false
 		return commandOutput{}, nil
 	case "check_disk_handles":
-		if fixture.openHandles {
+		if fixture.openHandles || fixture.releasingDisk {
+			fixture.releasingDisk = false
 			return commandOutput{Stdout: []byte("123\n")}, nil
 		}
 		return commandOutput{}, &commandExit{Code: 1}
@@ -392,6 +410,7 @@ func TestRuntimeStopRequiresObservedDiskHandleClosure(t *testing.T) {
 		t.Fatal("failed explicit stop retained automatic resume intent")
 	}
 	fixture.openHandles = false
+	fixture.releasingDisk = true
 	err = fixture.runtime.Stop(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -418,5 +437,76 @@ func TestRetainedResumeWaitsForKubernetesStartup(t *testing.T) {
 	err = fixture.runtime.Start(ctx, Scope{})
 	if err != nil || !fixture.running || fixture.unreadyChecks != 0 {
 		t.Fatalf("ordinary K3s startup was treated as terminal: %v", err)
+	}
+}
+
+func TestParallelGuestRemovalPreservesSibling(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, retiring := range []buildinfo.Build{buildinfo.Dev, buildinfo.Production} {
+		t.Run(string(retiring), func(t *testing.T) {
+			t.Parallel()
+			home := privateRuntimeTestDirectory(t)
+			var removed, kept *runtimeFixture
+			for _, build := range []buildinfo.Build{buildinfo.Dev, buildinfo.Production} {
+				fixture := newRuntimeFixture(t)
+				fixture.runtime.options.Root = build.ClusterDirectory(build.BridgeDirectory(home))
+				err := fixture.runtime.Install(ctx, runtimeTestScope(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if build == retiring {
+					removed = fixture
+				} else {
+					kept = fixture
+				}
+			}
+			err := removed.runtime.RemoveData(ctx, Scope{}, TargetBinding{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := kept.runtime.Probe(ctx, runtimeTestScope())
+			if err != nil || !status.KubernetesAvailable || !status.Enabled || !status.Running || removed.running {
+				t.Fatalf("removal affected sibling runtime: %+v %v", status, err)
+			}
+			disk, err := os.ReadFile(filepath.Join(kept.runtime.options.Root, "l", InstanceName, "disk"))
+			if err != nil || string(disk) != "retained data" {
+				t.Fatalf("sibling disk changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestColdStartBudgetDoesNotExtendRetainedBoot(t *testing.T) {
+	fixture := newRuntimeFixture(t)
+	scope := runtimeTestScope()
+	var deadlines []time.Time
+	fixture.start = func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("unbounded guest boot")
+		}
+		deadlines = append(deadlines, deadline)
+		return nil
+	}
+	beforeInstall := time.Now()
+	err := fixture.runtime.Install(t.Context(), scope, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterInstall := time.Now()
+	err = fixture.runtime.Stop(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeResume := time.Now()
+	err = fixture.runtime.Start(t.Context(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deadlines) != 2 || deadlines[0].Before(beforeInstall.Add(8*time.Minute)) ||
+		deadlines[0].After(afterInstall.Add(8*time.Minute)) ||
+		deadlines[1].Before(beforeResume.Add(3*time.Minute)) || deadlines[1].After(time.Now().Add(3*time.Minute)) {
+		t.Fatalf("unexpected first and retained boot deadlines: %v", deadlines)
 	}
 }

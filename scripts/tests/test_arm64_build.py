@@ -103,6 +103,11 @@ pathlib.Path(args[args.index('-o') + 1]).write_text('fixture executable')
         binary = output / "PersonaStackAgentBridge"
         self.assertTrue(binary.stat().st_mode & 0o111)
         self.assertEqual(list(output.iterdir()), [binary])
+        result = self.run_script("build-agent-bridge.sh", self.root / "Dev", "0.2.0", "--dev")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dev = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertEqual(dev["args"][3], call["args"][3] +
+                         " -X github.com/personastack/macos/agent-bridge/internal/buildinfo.Variant=dev")
 
     def test_owned_executables_require_exactly_arm64(self):
         for architectures in ("arm64", "x86_64", "arm64 x86_64", "x86_64 arm64", ""):

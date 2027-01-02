@@ -2,14 +2,16 @@ import Foundation
 import Testing
 @testable import PersonaStackCore
 
-func configuredFixtureScope(read: Bool = true, send: Bool = true, paused: Bool = false, version: Int64 = 2) throws -> IMessageGatewayConfigScope {
+func configuredFixtureScope(read: Bool = true, send: Bool = true, paused: Bool = false, version: Int64 = 2,
+                            conversationID: String = "chat") throws -> IMessageGatewayConfigScope {
     .init(configID: "config", workspaceID: "workspace", configVersion: version, accountGeneration: "account", sourceGeneration: "source",
-        accountID: "public-account", conversationIDs: ["chat"], conversationBindings: [
-            .init(conversationID: "chat", nativeChatID: try IMessageRowID(decimal: "9007199254740993"), nativeChatGUID: "iMessage;+;selected")],
+        accountID: "public-account", conversationIDs: [conversationID], conversationBindings: [
+            .init(conversationID: conversationID, nativeChatID: try IMessageRowID(decimal: conversationID == "chat" ? "9007199254740993" : "9007199254740994"),
+                  nativeChatGUID: conversationID == "chat" ? "iMessage;+;selected" : "iMessage;+;other")],
         readEnabled: read, sendEnabled: send, paused: paused)
 }
-func configuredFixtureMessage(text: String = "hello") -> IMessageGatewayPublicMessage {
-    .init(messageID: "message-guid", conversationID: "chat", sentAt: "2026-11-03T23:59:59Z", sender: "", isFromMe: false,
+func configuredFixtureMessage(text: String = "hello", conversationID: String = "chat") -> IMessageGatewayPublicMessage {
+    .init(messageID: conversationID == "chat" ? "message-guid" : "other-guid", conversationID: conversationID, sentAt: "2026-11-03T23:59:59Z", sender: "", isFromMe: false,
           text: text, textTruncated: false, attachments: [], attachmentCount: 2)
 }
 let configuredFixtureDeadline = "2026-11-04T00:00:00Z"

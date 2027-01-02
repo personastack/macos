@@ -82,9 +82,9 @@ public actor CuaMCPProxy: CuaToolCalling {
         try verifyDaemonIdentity()
         try DesktopControlExecution.check()
         process.executableURL = executableURL
-        // Upstream 0.29.1 calls its no-autolaunch client guard "embedded".
+        // Upstream 0.91.1 calls its no-autolaunch client guard "embedded".
         // This applies only to the proxy, never the independent daemon or its TCC identity.
-        process.arguments = ["mcp"] + (socketURL.map { ["--socket", $0.path, "--embedded"] } ?? [])
+        process.arguments = ["mcp", "--legacy-mcp"] + (socketURL.map { ["--socket", $0.path, "--embedded"] } ?? [])
         process.environment = Self.allowedChildEnvironment()
         process.standardInput = input
         process.standardOutput = output

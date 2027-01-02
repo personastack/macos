@@ -6,6 +6,7 @@ import Testing
 
 @MainActor
 private final class FakeCrashRecoveryProcessRunner: DesktopCrashRecoveryProcessRunning {
+    var expectedBuild = DesktopBuild.production
     var processIDs: [pid_t] = []
     var runningChildIDs: [pid_t] = []
     var launchedArguments: [[String]] = []
@@ -22,7 +23,7 @@ private final class FakeCrashRecoveryProcessRunner: DesktopCrashRecoveryProcessR
     }
 
     func applicationProcessIDs(bundleIdentifier: String) -> [pid_t] {
-        #expect(bundleIdentifier == "ai.personastack.desktop")
+        #expect(bundleIdentifier == expectedBuild.rawValue)
         return processIDs
     }
 
@@ -46,16 +47,17 @@ struct DesktopCrashRecoverySupervisorTests {
         return (try #require(UserDefaults(suiteName: suite)), suite)
     }
 
-    @Test(arguments: [false, true])
-    func iMessageOnlyCrashRecoveryUsesActiveIntentAndRejectsPausedIntent(paused: Bool) throws {
+    @Test(arguments: [false, true], [DesktopBuild.dev, .production])
+    func iMessageOnlyCrashRecoveryUsesActiveIntentAndRejectsPausedIntent(paused: Bool, build: DesktopBuild) throws {
         let (preferences, suite) = try makePreferences()
         defer { preferences.removePersistentDomain(forName: suite) }
         let runner = FakeCrashRecoveryProcessRunner()
+        runner.expectedBuild = build
         runner.processIDs = [9001]
         var scheduled: [(TimeInterval, @MainActor () -> Void)] = []
         let supervisor = DesktopCrashRecoverySupervisor(preferences: preferences, processRunner: runner,
-            bundleURL: URL(fileURLWithPath: "/Applications/PersonaStack.app"),
-            bundleIdentifier: "ai.personastack.desktop", loginSessionID: { "login-imessage" },
+            bundleURL: URL(fileURLWithPath: build == .dev ? "/Applications/PersonaStack Dev.app" : "/Applications/PersonaStack.app"),
+            bundleIdentifier: build.rawValue, loginSessionID: { "login-imessage" },
             shouldRestartForRelay: {
                 DesktopRelayStartupPolicy.shouldStart(desktopControlEnabled: false, desktopControlPaused: false,
                     imessageEnabled: true, imessagePaused: paused)
@@ -63,7 +65,10 @@ struct DesktopCrashRecoverySupervisorTests {
         supervisor.start()
         scheduled.removeAll()
         runner.processIDs = []
-        supervisor.receiveApplicationTermination(bundleIdentifier: "ai.personastack.desktop", processID: 9001)
+        let sibling = build == .dev ? DesktopBuild.production : .dev
+        supervisor.receiveApplicationTermination(bundleIdentifier: sibling.rawValue, processID: 9001)
+        #expect(scheduled.isEmpty)
+        supervisor.receiveApplicationTermination(bundleIdentifier: build.rawValue, processID: 9001)
         #expect(scheduled.map(\.0) == (paused ? [] : [5]))
         if !paused {
             // Logout/explicit Quit supersedes a queued crash callback.

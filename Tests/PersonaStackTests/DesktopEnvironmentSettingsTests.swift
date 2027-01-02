@@ -7,6 +7,49 @@ import WebKit
 @Suite(.serialized)
 struct DesktopEnvironmentSettingsTests {
     @Test @MainActor
+    func productionServersRequireAdvancedForEachSettingsWindow() {
+        let navigation = DesktopSettingsNavigation(isDev: false)
+        navigation.reveal(nil) {}
+        #expect(!navigation.sections.contains(.servers))
+        navigation.select(.servers)
+        #expect(navigation.selection == .general)
+
+        navigation.reveal(.servers) {}
+        #expect(navigation.selection == .servers)
+        navigation.select(.notifications)
+        #expect(navigation.sections.contains(.servers))
+        navigation.select(.servers)
+        #expect(navigation.selection == .servers)
+
+        navigation.windowClosed()
+        navigation.reveal(nil) {}
+        #expect(navigation.selection == .general)
+        #expect(!navigation.sections.contains(.servers))
+    }
+
+    @Test @MainActor
+    func devServersStayVisibleWhenSwitchingToLiveAndReopeningSettings() async throws {
+        let suite = "DesktopEnvironmentSettingsTests.\(UUID().uuidString)"
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = DesktopEnvironmentConfigurationStore(preferences: preferences)
+        let settings = DesktopEnvironmentSettings(
+            store: store, launchURL: DesktopBuild.dev.profile.appPageURL,
+            lifecycle: SettingsLifecycleFixture(), managedHarnessBusy: { false })
+        let navigation = DesktopSettingsNavigation(isDev: true)
+        #expect(settings.configuration == .lan)
+        #expect(navigation.sections == [.general, .notifications, .desktopControl, .cliConnections, .localPersonas,
+                                        .externalAgents, .skills, .iMessage, .servers])
+        navigation.select(.servers)
+        #expect(navigation.selection == .servers)
+        #expect(await settings.apply(.production))
+        navigation.windowClosed()
+        navigation.reveal(nil) {}
+        #expect(navigation.sections.contains(.servers))
+        #expect(try store.current(fallbackAppURL: DesktopBuild.dev.profile.appPageURL) == .production)
+    }
+
+    @Test @MainActor
     func sidebarSwitchPreservesDraftAndCancelRestoresStoredServer() throws {
         let suite = "DesktopEnvironmentSettingsTests.\(UUID().uuidString)"
         let preferences = try #require(UserDefaults(suiteName: suite))
@@ -16,14 +59,14 @@ struct DesktopEnvironmentSettingsTests {
         let lifecycle = SettingsLifecycleFixture()
         let settings = DesktopEnvironmentSettings(store: store, lifecycle: lifecycle)
         let navigation = DesktopSettingsNavigation()
-        navigation.selection = .servers
+        navigation.reveal(.servers) {}
         let generation = settings.generation
         settings.draftAppURL = "https://draft.example"
         settings.draftGatewayURL = "invalid"
         settings.draftMCPURL = ""
         settings.validationMessage = "Invalid"
-        navigation.selection = .updates
-        navigation.selection = .servers
+        navigation.select(.updates)
+        navigation.select(.servers)
         #expect(settings.draftAppURL == "https://draft.example")
         settings.cancelDraft()
         #expect(settings.draftAppURL == DesktopEnvironmentConfiguration.lan.appURL.absoluteString)
@@ -56,7 +99,7 @@ struct DesktopEnvironmentSettingsTests {
     }
 
     @Test @MainActor
-    func corruptSavedProfileUsesOnlyTheLocalFallbackUntilRepaired() throws {
+    func corruptSavedProfileUsesOnlyTheLocalFallbackUntilRepaired() async throws {
         let suite = "DesktopEnvironmentSettingsTests.\(UUID().uuidString)"
         let preferences = try #require(UserDefaults(suiteName: suite))
         defer { preferences.removePersistentDomain(forName: suite) }
@@ -64,11 +107,16 @@ struct DesktopEnvironmentSettingsTests {
         let store = DesktopEnvironmentConfigurationStore(preferences: preferences)
         let packagedURL = URL(string: "https://my.personastack.ai/user/personas")!
 
-        let settings = DesktopEnvironmentSettings(store: store, launchURL: packagedURL)
+        let settings = DesktopEnvironmentSettings(store: store, launchURL: packagedURL,
+            lifecycle: SettingsLifecycleFixture(), managedHarnessBusy: { false })
 
         #expect(settings.appPageURL == NavigationPolicy.defaultURL)
         #expect(settings.hasTrustedConfiguration == false)
         #expect(settings.errorMessage == DesktopEnvironmentConfigurationError.invalidStoredConfiguration.localizedDescription)
+        #expect(await settings.apply(.production))
+        #expect(settings.hasTrustedConfiguration)
+        #expect(settings.appPageURL == packagedURL)
+        #expect(try store.load() == .production)
     }
 
     @Test @MainActor

@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 )
 
 // account encodes the complete binding/suffix key before the native C string
@@ -13,8 +15,6 @@ import (
 func (s KeychainStore) account(key string) (string, error) {
 	return "v1:" + base64.RawURLEncoding.EncodeToString([]byte(key)), nil
 }
-
-const keyringService = "ai.personastack.desktop.agent-bridge"
 
 // SecretStore keeps a single Keychain authority. Denial never creates fallback files.
 type SecretStore interface {
@@ -24,7 +24,7 @@ type SecretStore interface {
 }
 type KeychainStore struct{}
 
-func (s KeychainStore) service() string { return keyringService }
+func (s KeychainStore) service() string { return buildinfo.Current().BundleID() + ".agent-bridge" }
 
 func getSecret(store SecretStore, key string) string {
 	value, err := store.Get(key)

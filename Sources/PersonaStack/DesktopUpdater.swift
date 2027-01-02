@@ -165,8 +165,9 @@ final class DesktopUpdater: NSObject, ObservableObject {
               volumeIsReadOnly: isReadOnly)
     }
 
-    func start(publicKey: String?, feed: String?, bundleURL: URL? = nil, volumeIsReadOnly: Bool = false) {
-        guard !isAvailable else { return }
+    func start(publicKey: String?, feed: String?, bundleURL: URL? = nil, volumeIsReadOnly: Bool = false,
+               build: DesktopBuild = .current) {
+        guard build == .production, !isAvailable else { return }
         canRetryStartup = false
         if let bundleURL, DesktopUpdatePolicy.requiresApplicationsInstall(bundleURL: bundleURL,
                                                                           volumeIsReadOnly: volumeIsReadOnly) {
@@ -365,7 +366,7 @@ final class DesktopUpdater: NSObject, ObservableObject {
     func prepareToEnableBackgroundAgents() throws {
         guard registrationService.isAcceptingRegistrations, !isReady, immediateInstallHandler == nil,
               !isImmediateInstallRequested else { throw AgentBridgeFailure.busy }
-        suspendAutomaticDownloads()
+        if !DesktopBuild.isDev { suspendAutomaticDownloads() }
     }
 
     private static let savedAutomaticDownloadsKey = "agentBridge.savedAutomaticDownloads"
@@ -376,7 +377,7 @@ final class DesktopUpdater: NSObject, ObservableObject {
         updater?.automaticallyDownloadsUpdates = false
     }
     func restoreAutomaticDownloadsAfterAgentsStopped() {
-        guard !agentBridgeNeedsHandoff(), let saved = preferences.object(forKey: Self.savedAutomaticDownloadsKey) as? Bool else { return }
+        guard !DesktopBuild.isDev, !agentBridgeNeedsHandoff(), let saved = preferences.object(forKey: Self.savedAutomaticDownloadsKey) as? Bool else { return }
         preferences.removeObject(forKey: Self.savedAutomaticDownloadsKey)
         preferences.set(saved, forKey: "SUAutomaticallyUpdate")
         updater?.automaticallyDownloadsUpdates = saved
@@ -947,7 +948,7 @@ struct DesktopUpdateCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
-            Button("Check for Updates…") { updater.checkForUpdates() }
+            if !DesktopBuild.isDev { Button("Check for Updates…") { updater.checkForUpdates() } }
         }
     }
 }

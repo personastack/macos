@@ -11,9 +11,9 @@ enum IMessageAccountError: Error, Equatable {
     var safeMessage: String {
         switch self {
         case .messagesNotRunning: "Open Messages, then verify again."
-        case .automationRequired: "Allow PersonaStack to control Messages in System Settings."
+        case .automationRequired: "Allow \(DesktopBuild.displayName) to control Messages in System Settings."
         case .selectedAccountUnavailable: "The selected conversation needs a connected iMessage account in Messages."
-        case .sourceUnavailable: "Allow PersonaStack Full Disk Access, then restart PersonaStack."
+        case .sourceUnavailable: "Allow \(DesktopBuild.displayName) Full Disk Access, then restart \(DesktopBuild.displayName)."
         case .sourceRecordUnavailable: "The local connection record could not be saved."
         case .sourceChanged: "The Messages source changed. Close this check and review the connection again."
         }
@@ -330,8 +330,8 @@ private struct SystemIMessageAccountEnvironment: IMessageAccountEnvironment {
     func sourceGeneration(identity: IMessageSourceFileIdentity, accountID: String) throws -> String {
         let files = FileManager.default
         do {
-            let directory = try files.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                .appendingPathComponent("PersonaStack/IMessageProbe", isDirectory: true)
+            let directory = DesktopBuild.current.supportDirectory
+                .appendingPathComponent("IMessageProbe", isDirectory: true)
             try files.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let recordURL = directory.appendingPathComponent("source.json")
             let prior = try readSourceRecord(recordURL)

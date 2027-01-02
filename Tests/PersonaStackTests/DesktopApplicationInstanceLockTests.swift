@@ -1,4 +1,5 @@
 import Foundation
+import PersonaStackCore
 import AppKit
 @testable import PersonaStack
 import Testing
@@ -25,6 +26,25 @@ private final class ActivationCandidate: DesktopApplicationActivating {
 
 @Suite @MainActor
 struct DesktopApplicationInstanceLockTests {
+    @Test func concurrentBuildsKeepOneOwnerEach() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("desktop-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let production = DesktopApplicationInstanceLock.lockPath(bundleID: DesktopBuild.production.rawValue, directory: directory)
+        let dev = DesktopApplicationInstanceLock.lockPath(bundleID: DesktopBuild.dev.rawValue, directory: directory)
+        #expect(production == directory.appendingPathComponent("ai.personastack.desktop.instance-\(getuid()).lock").path)
+        let liveOwner = DesktopApplicationInstanceLock(path: production)
+        let devOwner = DesktopApplicationInstanceLock(path: dev)
+        defer { liveOwner.release(); devOwner.release() }
+        #expect(liveOwner.acquire())
+        #expect(devOwner.acquire())
+        #expect(!DesktopApplicationInstanceLock(path: production).acquire())
+        #expect(!DesktopApplicationInstanceLock(path: dev).acquire())
+        devOwner.release()
+        #expect(!DesktopApplicationInstanceLock(path: production).acquire())
+        #expect(devOwner.acquire())
+    }
+
     @Test(arguments: [NSApplication.ActivationPolicy.regular, .accessory])
     func duplicateLaunchActivatesTheAppInsteadOfItsSupervisor(policy: NSApplication.ActivationPolicy) throws {
         let directory = FileManager.default.temporaryDirectory

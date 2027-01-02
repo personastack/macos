@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import MachO
 import PersonaStackCore
 
 private func argument(_ name: String) -> String? {
@@ -7,11 +8,25 @@ private func argument(_ name: String) -> String? {
     return CommandLine.arguments[index + 1]
 }
 
+// Use the running helper's actual enclosing app, even for a CLI invocation through a symlink.
+private func identity() throws -> (URL, DesktopBuild) {
+    var size = UInt32(MAXPATHLEN)
+    var path = [CChar](repeating: 0, count: Int(size))
+    guard _NSGetExecutablePath(&path, &size) == 0 else { throw LocalSessionError.invalidRequest }
+    let executable = URL(fileURLWithFileSystemRepresentation: path, isDirectory: false, relativeTo: nil)
+        .resolvingSymlinksInPath()
+    let app = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    guard let identifier = Bundle(url: app)?.bundleIdentifier,
+          let build = DesktopBuild(rawValue: identifier) else { throw LocalSessionError.invalidRequest }
+    return (executable, build)
+}
+
 private func run() async throws {
     guard let connectionID = argument("--connection") else { throw LocalSessionError.invalidRequest }
-    let credential = try HarnessActivityKeychain().read(connectionID)
+    let (executable, build) = try identity()
+    let credential = try HarnessActivityKeychain(build: build).read(connectionID)
     guard credential.routingEnabled else { return }
-    let store = HarnessHookState()
+    let store = HarnessHookState(root: build.supportDirectory.appendingPathComponent("HarnessActivity"))
     if let sessionID = argument("--renew"), let runID = argument("--run") {
         var renewal = HarnessActivityRenewal(leaseStartedAt: Date())
         while true {
@@ -28,7 +43,7 @@ private func run() async throws {
     }
     if let runID {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+        process.executableURL = executable
         process.arguments = ["--connection", connectionID, "--renew", input.sessionID, "--run", runID]
         process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         try process.run()

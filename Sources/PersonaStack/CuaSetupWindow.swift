@@ -130,11 +130,11 @@ private enum CuaSetupError: LocalizedError {
 final class CuaSetupModel: ObservableObject {
     struct Operations {
         var observe: () async throws -> CuaSetupReadiness
-        var install: (CuaInstallProgress) async throws -> Void
+        var install: (_ updating: Bool, CuaInstallProgress) async throws -> Void
         var permissions: () async throws -> Void
         static var live: Self {
             .init(observe: { try await DesktopControlRuntime.shared.observeCuaForSetup() },
-                  install: { try await DesktopControlRuntime.shared.installCuaForSetup(progress: $0) },
+                  install: { try await DesktopControlRuntime.shared.installCuaForSetup(updating: $0, progress: $1) },
                   permissions: { try await DesktopControlRuntime.shared.requestCuaPermissionsForSetup() })
         }
     }
@@ -170,16 +170,18 @@ final class CuaSetupModel: ObservableObject {
         return ready ? .success : .information
     }
     var operation: String? {
-        if activity == .connecting { return "Connecting PersonaStack" }
+        if activity == .connecting { return "Enabling Desktop Control" }
         guard case .running(let action) = activity else { return nil }
         switch action {
         case .refresh, .check, .finish: return "Checking CUA"
         case .permissions: return "Requesting CUA permissions"
-        case .install: return installStage?.rawValue ?? (installed ? "Starting CUA" : "Installing CUA")
+        case .install:
+            if observation == .updateAvailable { return installStage?.rawValue ?? "Updating CUA" }
+            return installStage?.rawValue ?? (installed ? "Starting CUA" : "Installing CUA")
         }
     }
     var message: String {
-        if activity == .connecting { return "CUA is ready. Connecting this Mac to PersonaStack…" }
+        if activity == .connecting { return "CUA is ready. Enabling Desktop Control…" }
         if activity == .running(.refresh), case .failure(let reason, _) = outcome { return reason }
         if case .running(.permissions) = activity {
             return "Allow CUA in the macOS prompts or System Settings. This can take a few minutes. You can cancel and return later."
@@ -200,7 +202,7 @@ final class CuaSetupModel: ObservableObject {
         if intent == .connectionRecovery { return .returnToConnection }
         if case .failure(_, let recovery?) = outcome { return recovery }
         switch observation {
-        case .absent: return .install
+        case .absent, .updateAvailable: return .install
         case .stopped: return .start
         case .permissions: return .permissions
         case .ready: return .finish
@@ -232,11 +234,13 @@ final class CuaSetupModel: ObservableObject {
 
     var primaryLabel: String {
         switch primaryAction {
-        case .install: return feedback == .failure ? "Retry Install" : "Install CUA"
+        case .install:
+            if observation == .updateAvailable { return "Update CUA" }
+            return feedback == .failure ? "Retry Install" : "Install CUA"
         case .start: return feedback == .failure ? "Retry Start" : "Start CUA"
         case .permissions: return "Grant CUA Permissions"
         case .check: return "Check Again"
-        case .finish: return connecting ? "Connect PersonaStack" : "Done"
+        case .finish: return connecting ? DesktopControlEnableConfirmation.action : "Done"
         case .returnToConnection: return "Return to Connection"
         }
     }
@@ -273,13 +277,14 @@ final class CuaSetupModel: ObservableObject {
         // Readiness cannot authorize Finish again while this observation is pending.
         if observation == .ready { observation = .installed }
         let current = generation
+        let updating = observation == .updateAvailable
         task = Task { @MainActor [weak self, operations] in
             var failure: Error?
             do {
                 try Task.checkCancellation()
                 switch action {
                 case .install:
-                    try await operations.install { [weak self] stage in
+                    try await operations.install(updating) { [weak self] stage in
                         await self?.showInstallProgress(stage, generation: current)
                     }
                 case .permissions: try await operations.permissions()
@@ -376,8 +381,9 @@ private struct CuaSetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Set Up CUA").font(.title2).bold()
-            Text("CUA controls this Mac. PersonaStack connects your agents to CUA.")
+            Text(model.connecting ? DesktopControlEnableConfirmation.detail : "CUA lets Desktop Control see your screen and interact with apps on this Mac.")
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     feedbackPanel

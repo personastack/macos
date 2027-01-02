@@ -151,6 +151,11 @@ final class PopoutDownloads: NSObject, WKDownloadDelegate {
         state.dismiss()
     }
 
+    func download(_ download: WKDownload, decidedPolicyForHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest) async -> WKDownload.RedirectPolicy {
+        download.originalRequest?.url?.path == "/user/personas/chat/preview/content" ? .cancel : .allow
+    }
+
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
         destination(for: ObjectIdentifier(download), response: response, originalURL: download.originalRequest?.url,
                     suggestedFilename: suggestedFilename)
@@ -158,6 +163,15 @@ final class PopoutDownloads: NSObject, WKDownloadDelegate {
 
     func destination(for identifier: ObjectIdentifier, response: URLResponse, originalURL: URL?, suggestedFilename: String) -> URL? {
         guard webView != nil else { return nil }
+        if let originalURL, originalURL.path == "/user/personas/chat/preview/content" {
+            guard ChatPreviewPolicy.selection(originalURL, route: "content", app: appURL),
+                  response.url == originalURL, let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.value(forHTTPHeaderField: "Content-Disposition")?.split(separator: ";").first?.lowercased() == "attachment"
+            else {
+                state.failed(identifier)
+                return nil
+            }
+        }
         guard NavigationPolicy.permitsStackAssetDownload(response: response, originalURL: originalURL, appURL: appURL),
               (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
               let directory, let destination = DesktopDownloadDestination.choose(suggestedFilename: suggestedFilename, directory: directory)

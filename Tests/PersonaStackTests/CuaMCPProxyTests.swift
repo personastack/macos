@@ -13,7 +13,7 @@ struct CuaMCPProxyTests {
         for line in sys.stdin:
             request = json.loads(line)
             if request.get("method") == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
                 print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
             elif request.get("method") == "notifications/initialized":
                 break
@@ -41,7 +41,7 @@ struct CuaMCPProxyTests {
             if method == "notifications/initialized":
                 continue
             if method == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
             else:
                 result = {"content":[{"type":"image","mimeType":"image/png","data":"A" * (9 * 1024 * 1024)}]}
                 # Exercise multiple buffered lines before the large response.
@@ -70,7 +70,7 @@ struct CuaMCPProxyTests {
             if request.get("method") == "notifications/initialized":
                 continue
             if request.get("method") == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
                 print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
             else:
                 sys.stdout.write("A" * (33 * 1024 * 1024))
@@ -97,7 +97,7 @@ struct CuaMCPProxyTests {
         for line in sys.stdin:
             request = json.loads(line)
             if request.get("method") == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
                 print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
             elif request.get("method") == "notifications/initialized":
                 pathlib.Path("\#(marker.path)").write_text("ready")
@@ -131,7 +131,7 @@ struct CuaMCPProxyTests {
             for line in sys.stdin:
                 request = json.loads(line)
                 if request.get("method") == "initialize":
-                    result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                    result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
                     print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
                 elif request.get("method") == "notifications/initialized":
                     with open("\#(marker.path)", "w") as output:
@@ -178,7 +178,7 @@ struct CuaMCPProxyTests {
             request = json.loads(line)
             method = request.get("method")
             if method == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
             elif method == "tools/call":
                 with open("\#(marker.path)", "w") as output:
                     output.write("started")
@@ -242,7 +242,7 @@ struct CuaMCPProxyTests {
             if method == "notifications/initialized":
                 continue
             if method == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"cua","version":"0.29.1","telemetry":__import__("os").environ.get("CUA_DRIVER_RS_TELEMETRY_ENABLED"),"update_check":__import__("os").environ.get("CUA_DRIVER_RS_UPDATE_CHECK"),"argv":sys.argv[1:]}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"cua","version":"0.91.1","telemetry":__import__("os").environ.get("CUA_DRIVER_RS_TELEMETRY_ENABLED"),"update_check":__import__("os").environ.get("CUA_DRIVER_RS_UPDATE_CHECK"),"argv":sys.argv[1:]}}
             elif method == "tools/list":
                 result = {"tools": json.loads(__import__("base64").b64decode("\#(toolsJSON)"))}
             elif method == "tools/call":
@@ -262,7 +262,7 @@ struct CuaMCPProxyTests {
             let serverInfo = try #require((initializeObject["result"] as? [String: Any])?["serverInfo"] as? [String: Any])
             #expect(serverInfo["telemetry"] as? String == "0")
             #expect(serverInfo["update_check"] as? String == "false")
-            #expect(serverInfo["argv"] as? [String] == ["mcp"])
+            #expect(serverInfo["argv"] as? [String] == ["mcp", "--legacy-mcp"])
             let listed = try await proxy.listTools()
             let toolNames = try await proxy.validateToolCatalog(listed)
             #expect(toolNames == CuaDriverCompatibility.exposedTools)
@@ -288,7 +288,7 @@ struct CuaMCPProxyTests {
         for line in sys.stdin:
             request = json.loads(line)
             if request.get("method") == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1","argv":sys.argv[1:]}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1","argv":sys.argv[1:]}}
                 print(json.dumps({"jsonrpc":"2.0","id":request["id"],"result":result}), flush=True)
         """#
         let executable = try executableScript(script)
@@ -301,7 +301,7 @@ struct CuaMCPProxyTests {
             let object = try #require(JSONSerialization.jsonObject(with: response) as? [String: Any])
             let result = try #require(object["result"] as? [String: Any])
             let serverInfo = try #require(result["serverInfo"] as? [String: Any])
-            #expect(serverInfo["argv"] as? [String] == ["mcp", "--socket", socket.path, "--embedded"])
+            #expect(serverInfo["argv"] as? [String] == ["mcp", "--legacy-mcp", "--socket", socket.path, "--embedded"])
             await proxy.stop()
         } catch {
             await proxy.stop()
@@ -432,7 +432,7 @@ struct CuaMCPProxyTests {
             if request.get("method") == "notifications/initialized":
                 continue
             if request.get("method") == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
             else:
                 # An expired click must never reach this process.
                 result = {"tool":request["params"]["name"]}
@@ -449,8 +449,8 @@ struct CuaMCPProxyTests {
                 _ = try await proxy.callTool(name: "click", argumentsJSON: Data("{}".utf8))
             }
         }
-        let response = try await proxy.callTool(name: "get_cursor_position", argumentsJSON: Data("{}".utf8))
-        #expect(String(decoding: response, as: UTF8.self).contains("get_cursor_position"))
+        let response = try await proxy.callTool(name: "active_context", argumentsJSON: Data("{}".utf8))
+        #expect(String(decoding: response, as: UTF8.self).contains("active_context"))
         await proxy.stop()
     }
 
@@ -465,7 +465,7 @@ struct CuaMCPProxyTests {
             if request.get("method") == "notifications/initialized":
                 continue
             if request.get("method") == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
             else:
                 name = request["params"]["name"]
                 if name == "get_desktop_state":
@@ -501,7 +501,7 @@ struct CuaMCPProxyTests {
             _ = try await busy.value
             await #expect(throws: DesktopControlExecution.Expired.self) { _ = try await queued.value }
             #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("unexpected-click").path))
-            _ = try await proxy.callTool(name: "get_cursor_position", argumentsJSON: Data("{}".utf8))
+            _ = try await proxy.callTool(name: "active_context", argumentsJSON: Data("{}".utf8))
             await proxy.stop()
         } catch {
             await proxy.stop()
@@ -521,11 +521,11 @@ struct CuaMCPProxyTests {
             if method == "notifications/initialized": continue
             if method == "initialize":
                 with (directory / "starts").open("a") as out: out.write("start\n")
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
             elif method == "tools/call":
                 name = request["params"]["name"]
                 with (directory / "calls").open("a") as out: out.write(name + "\n")
-                if name == "get_cursor_position":
+                if name == "active_context":
                     (directory / "entered").write_text("ready")
                     while not (directory / "release").exists(): time.sleep(0.01)
                     result = {"content":[]}
@@ -542,7 +542,7 @@ struct CuaMCPProxyTests {
         let proxy = CuaMCPProxy(executableURL: executable)
         _ = try await proxy.start()
         let call = Task {
-            try await proxy.callTool(name: "get_cursor_position", argumentsJSON: Data("{}".utf8), timeout: 5)
+            try await proxy.callTool(name: "active_context", argumentsJSON: Data("{}".utf8), timeout: 5)
         }
         let entered = directory.appendingPathComponent("entered")
         let deadline = Date().addingTimeInterval(2)
@@ -563,7 +563,7 @@ struct CuaMCPProxyTests {
         #expect(String(decoding: response, as: UTF8.self).contains("owned-session"))
         #expect(await proxy.isProcessRunning())
         #expect(try String(contentsOf: directory.appendingPathComponent("starts"), encoding: .utf8) == "start\n")
-        #expect(try String(contentsOf: directory.appendingPathComponent("calls"), encoding: .utf8) == "get_cursor_position\nend_session\n")
+        #expect(try String(contentsOf: directory.appendingPathComponent("calls"), encoding: .utf8) == "active_context\nend_session\n")
         await proxy.stop()
         await #expect(throws: CuaMCPProxyError.notStarted) {
             _ = try await proxy.callTool(name: "end_session", argumentsJSON: Data(#"{"session":"owned-session"}"#.utf8))

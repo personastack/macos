@@ -27,7 +27,7 @@ struct DesktopControlMenu: View {
     private let relay = DesktopRelayPreferences()
 
     var body: some View {
-        Button("Open PersonaStack") {
+        Button(DesktopBuild.isDev ? "Open PersonaStack Dev" : "Open PersonaStack") {
             MainWebViewHost.showMainWindow {
                 openWindow(id: "personastack-main")
             }
@@ -46,7 +46,7 @@ struct DesktopControlMenu: View {
         }
         if let action = relayAction {
             Button(action.title) {
-                toggleRelay()
+                toggleRelay(action)
             }
             .disabled(!action.isEnabled)
         }
@@ -65,9 +65,9 @@ struct DesktopControlMenu: View {
         IMessageMenu()
         Divider()
         Button("Settings…") { DesktopSettingsNavigation.shared.show(openWindow: openWindow) }
-        Button("Check for Updates…") { DesktopUpdater.shared.checkForUpdates() }
+        if !DesktopBuild.isDev { Button("Check for Updates…") { DesktopUpdater.shared.checkForUpdates() } }
         Divider()
-        Button("Quit PersonaStack") {
+        Button(DesktopBuild.isDev ? "Quit PersonaStack Dev" : "Quit PersonaStack") {
             NSApp.terminate(nil)
         }
     }
@@ -98,7 +98,7 @@ struct DesktopControlMenu: View {
     private var relayStatus: String {
         _ = status.revision
         if !serverSettings.hasTrustedConfiguration { return "Set all three server URLs to enable Desktop Control" }
-        if DesktopControlRuntime.shared.hasPendingEnvironmentSwitch { return "Server change incomplete. Retry Settings → Servers, check the CUA connection, or disconnect." }
+        if DesktopControlRuntime.shared.hasPendingEnvironmentSwitch { return "Server change incomplete. Retry \(DesktopBuild.serverSettingsPath), check the CUA connection, or disconnect." }
         return presentation.snapshot.message
     }
 
@@ -112,10 +112,10 @@ struct DesktopControlMenu: View {
     }
 
     @MainActor
-    private func toggleRelay() {
-        loginItemError = ""
+    private func toggleRelay(_ action: DesktopMenuRelayAction) {
         let runtime = DesktopControlRuntime.shared
         if runtime.presentationSnapshot().activity != nil || (relay.relayEnabled && !relay.relayPaused && relay.relayError.isEmpty) {
+            loginItemError = ""
             guard let generation = runtime.beginPause() else { return }
             relay.relayPaused = true
             presentation.refresh()
@@ -127,7 +127,22 @@ struct DesktopControlMenu: View {
             }
             return
         }
-        Task { await resumeRelay() }
+        let environment = serverSettings.generation
+        guard action == relayAction, action.isEnabled else { return }
+        if action.requiresConfirmation {
+            let alert = NSAlert()
+            alert.messageText = "Enable Desktop Control on this Mac?"
+            alert.informativeText = DesktopControlEnableConfirmation.detail
+            alert.addButton(withTitle: DesktopControlEnableConfirmation.action)
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        Task {
+            guard environment == serverSettings.generation, !serverSettings.isApplying,
+                  action == relayAction else { return }
+            loginItemError = ""
+            await resumeRelay()
+        }
     }
 
     @MainActor
@@ -139,12 +154,14 @@ struct DesktopControlMenu: View {
             let current = try runtime.beginResume()
             generation = current
             try await runtime.authorizeSavedInstallation(generation: current)
-            try await runtime.resume(generation: current)
+            if runtime.hasActiveInstallation {
+                try await runtime.resume(generation: current, onIdle: openDesktopControlSetup)
+            }
             guard runtime.isCurrentLifecycle(current) else { return }
-            guard runtime.hasActiveInstallation else {
+            if runtime.needsDesktopControlSetup {
                 relay.relayEnabled = false
                 relay.relayPaused = false
-                relay.relayError = "No active Desktop Control configuration remains. Open PersonaStack to add one."
+                openDesktopControlSetup()
                 return
             }
             relay.relayEnabled = true
@@ -157,6 +174,10 @@ struct DesktopControlMenu: View {
             relay.relayEnabled = runtime.hasActiveInstallation
             relay.relayPaused = runtime.paused
         }
+    }
+
+    private func openDesktopControlSetup() {
+        DesktopSettingsNavigation.openHosted(path: "/user/desktop-control", query: [:], openWindow: openWindow)
     }
 }
 
@@ -215,7 +236,7 @@ struct GeneralSettingsView: View {
             }
         }
         .disabled(changingLoginItem || service.hasPendingRegistration || !service.isAcceptingRegistrations)
-        Text("Open PersonaStack automatically when you sign in. Turning this off also disables automatic recovery after a crash.")
+        Text("Open \(DesktopBuild.displayName) automatically when you sign in. Turning this off also disables automatic recovery after a crash.")
             .foregroundStyle(.secondary)
         if !loginItemError.isEmpty {
             Text(loginItemError).foregroundStyle(.red)
@@ -349,21 +370,28 @@ enum DesktopMachineDisconnectConfirmation {
     static let action = "Disconnect This Mac"
 }
 
+enum DesktopControlEnableConfirmation {
+    static let action = "Enable Desktop Control"
+    static let detail = "Authorized personas can see your screen, control this Mac and run commands using your macOS account.\n\nIf this Mac isn’t linked, setup will open. If you’ve linked it before, check \(DesktopBuild.serverSettingsPath) first. Changing any server URL selects a different connection."
+}
+
 /// Presentation of the existing relay action, shared by its single menu button.
 struct DesktopMenuRelayAction: Equatable {
     let title: String
     let isEnabled: Bool
+    let requiresConfirmation: Bool
 
     init?(relayEnabled: Bool, relayPaused: Bool, hasError: Bool,
           hasTrustedConfiguration: Bool, environmentSwitchPending: Bool,
           activelyControlling: Bool = false, cleanupPending: Bool = false) {
         guard relayEnabled || !environmentSwitchPending || activelyControlling else { return nil }
-        if cleanupPending { title = "Stopping PersonaStack Control…" }
-        else if activelyControlling { title = "Stop PersonaStack Control" }
-        else if hasError { title = "Retry PersonaStack Connection" }
-        else if !relayEnabled { title = "Connect PersonaStack" }
-        else { title = relayPaused ? "Resume PersonaStack Control" : "Pause PersonaStack Control" }
+        if cleanupPending { title = "Stopping Desktop Control…" }
+        else if activelyControlling { title = "Stop Desktop Control" }
+        else if hasError { title = "Retry Desktop Control Connection" }
+        else if !relayEnabled { title = DesktopControlEnableConfirmation.action + "…" }
+        else { title = relayPaused ? "Resume Desktop Control" : "Pause Desktop Control" }
         isEnabled = !cleanupPending && (activelyControlling
             || (!environmentSwitchPending && (relayEnabled || hasTrustedConfiguration)))
+        requiresConfirmation = isEnabled && !relayEnabled && !activelyControlling
     }
 }

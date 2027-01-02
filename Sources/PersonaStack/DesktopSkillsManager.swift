@@ -2,15 +2,6 @@ import AppKit
 import PersonaStackCore
 import WebKit
 
-private struct DesktopSkillWrite: Decodable {
-    struct File: Decodable { let path: String; let content: String }
-    let name: String
-    let files: [File]
-    let overwrite: Bool
-    let expectedDigest: String
-    enum CodingKeys: String, CodingKey { case name, files, overwrite, expectedDigest = "expected_digest" }
-}
-
 @MainActor
 final class DesktopSkillsManager: NSObject, WKScriptMessageHandlerWithReply {
     static let shared = DesktopSkillsManager()
@@ -18,7 +9,20 @@ final class DesktopSkillsManager: NSObject, WKScriptMessageHandlerWithReply {
         let origin: URL
         var folders: [String: URL] = [:]
         var skills: [String: URL] = [:]
-        var generation = UUID()
+        var preview: DesktopSkillFiles.Preview?
+        var cursor: String?
+        var listingID = UUID()
+        var listed = Set<URL>()
+        var grant = Progress(totalUnitCount: 1)
+        var generation = UUID() {
+            didSet {
+                grant.cancel()
+                grant = Progress(totalUnitCount: 1)
+                preview = nil
+                cursor = nil
+                listed.removeAll()
+            }
+        }
         init(_ origin: URL) { self.origin = origin }
     }
     private let pages = NSMapTable<WKWebView, Page>.weakToStrongObjects()
@@ -27,7 +31,7 @@ final class DesktopSkillsManager: NSObject, WKScriptMessageHandlerWithReply {
     init(files: DesktopSkillFiles = .init(), pickFolder: @escaping @MainActor (String) async -> URL? = DesktopSkillsManager.openFolderPanel) {
         self.files = files; self.pickFolder = pickFolder; super.init()
     }
-    func register(_ view: WKWebView, appURL: URL) { pages.setObject(Page(appURL), forKey: view) }
+    func register(_ view: WKWebView, appURL: URL) { invalidate(view); pages.setObject(Page(appURL), forKey: view) }
     func unregister(_ view: WKWebView) { invalidate(view); pages.removeObject(forKey: view) }
     func invalidate(_ view: WKWebView) {
         guard let page = pages.object(forKey: view) else { return }
@@ -45,7 +49,10 @@ final class DesktopSkillsManager: NSObject, WKScriptMessageHandlerWithReply {
     }
 
     static func errorMessage(_ error: Error) -> String {
-        (error as? DesktopSkillTransferError)?.rawValue ?? (error as? LocalSessionError ?? .unsafeFiles).rawValue
+        if error as? LocalSessionError == .staleRequest {
+            return "The folder or transfer changed. Review the latest files and try again."
+        }
+        return (error as? DesktopSkillTransferError)?.rawValue ?? (error as? LocalSessionError ?? .unsafeFiles).rawValue
     }
 
     func apply(_ body: [String: Any], view: WKWebView) async throws -> [String: Any] {
@@ -55,7 +62,8 @@ final class DesktopSkillsManager: NSObject, WKScriptMessageHandlerWithReply {
 
     private func apply(_ body: [String: Any], page: Page) async throws -> [String: Any] {
         let schemas: [String: Set<String>] = [
-            "choose_folder": ["direction"], "list": ["folder_id"],
+            "choose_folder": ["direction"], "list": body["cursor"] == nil ? ["folder_id"] : ["folder_id", "cursor"],
+            "read": ["folder_id", "local_id"],
             "write": ["folder_id", "name", "files", "overwrite", "expected_digest"],
             "baseline": ["folder_id", "local_id", "workspace_id", "skill_id", "config_id", "revision", "config_version", "digest"]
         ]
@@ -64,7 +72,16 @@ final class DesktopSkillsManager: NSObject, WKScriptMessageHandlerWithReply {
         if action == "choose_folder" { return try await chooseFolder(body, page: page) }
         guard let folderID = body["folder_id"] as? String, let folder = page.folders[folderID] else { throw LocalSessionError.invalidRequest }
         switch action {
-        case "list": return try await list(folder, page: page)
+        case "list":
+            guard body["cursor"] == nil || body["cursor"] is String else { throw LocalSessionError.invalidRequest }
+            return try await list(folder, page: page, cursor: body["cursor"] as? String)
+        case "read":
+            guard let id = body["local_id"] as? String, let directory = page.skills[id],
+                  directory == folder || directory.deletingLastPathComponent() == folder else { throw LocalSessionError.invalidRequest }
+            let generation = page.generation, origin = page.origin, files = self.files
+            let skill = try await Task.detached { try files.read(directory, origin: origin) }.value
+            guard page.generation == generation, page.skills[id] == directory else { throw LocalSessionError.staleRequest }
+            return ["ok": true, "skills": [try Self.describe(skill, id: id, metadataOnly: false)]]
         case "write": return try await write(body, folder: folder, page: page)
         case "baseline": return try await baseline(body, folder: folder, page: page)
         default: throw LocalSessionError.invalidRequest
@@ -94,30 +111,68 @@ final class DesktopSkillsManager: NSObject, WKScriptMessageHandlerWithReply {
         return response == .OK ? panel.url : nil
     }
 
-    private func list(_ folder: URL, page: Page) async throws -> [String: Any] {
+    private func list(_ folder: URL, page: Page, cursor: String?) async throws -> [String: Any] {
         let origin = page.origin, generation = page.generation, files = self.files
-        let listing = try await Task.detached { try files.previewList(folder, origin: origin) }.value
-        guard page.generation == generation else { throw LocalSessionError.staleRequest }
-        let directories = Set(listing.skills.map(\.directory))
-        page.skills = page.skills.filter { directories.contains($0.value) }
+        let continuation: DesktopSkillFiles.Preview?
+        if let cursor, !cursor.isEmpty {
+            guard cursor == page.cursor, let preview = page.preview else { throw LocalSessionError.staleRequest }
+            continuation = preview
+        } else {
+            continuation = nil
+            page.listed.removeAll()
+        }
+        let request = UUID()
+        page.listingID = request
+        page.cursor = nil
+        page.preview = nil
+        let (listing, pending) = try await Task.detached {
+            var preview = try continuation ?? files.beginPreview(folder)
+            let listing = try files.nextPreview(&preview, origin: origin, paged: cursor != nil)
+            return (listing, preview)
+        }.value
+        guard page.generation == generation, page.listingID == request else { throw LocalSessionError.staleRequest }
+        page.listed.formUnion(listing.skills.map(\.directory))
+        if pending.remaining {
+            page.preview = pending
+            page.cursor = UUID().uuidString
+        } else {
+            page.skills = page.skills.filter { page.listed.contains($0.value) }
+        }
         let response = try listing.skills.map { skill -> [String: Any] in
             let id = skillHandle(skill.directory, page: page)
-            var value: [String: Any] = ["local_id": id, "name": skill.name, "digest": skill.digest,
-                "files": skill.files.map { ["path": $0.relativePath, "content": $0.content] }]
-            if let baseline = skill.baseline { value["baseline"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(baseline)) }
-            return value
+            return try Self.describe(skill, id: id, metadataOnly: cursor != nil)
         }
-        return ["ok": true, "skills": response, "errors": listing.errors.map { ["name": $0.name, "message": $0.message] }]
+        var result: [String: Any] = ["ok": true, "skills": response, "errors": listing.errors.map { ["name": $0.name, "message": $0.message] }]
+        if let cursor = page.cursor { result["next_cursor"] = cursor }
+        return result
+    }
+
+    private static func describe(_ skill: DesktopLocalSkill, id: String, metadataOnly: Bool) throws -> [String: Any] {
+        var value: [String: Any] = ["local_id": id, "name": skill.name, "digest": skill.digest]
+        if !metadataOnly { value["files"] = skill.files.map { ["path": $0.relativePath, "content": $0.content] } }
+        if let baseline = skill.baseline { value["baseline"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(baseline)) }
+        return value
     }
 
     private func write(_ body: [String: Any], folder: URL, page: Page) async throws -> [String: Any] {
-        let request = try JSONDecoder().decode(DesktopSkillWrite.self, from: JSONSerialization.data(withJSONObject: body))
-        guard request.files.count <= 128 else { throw LocalSessionError.invalidRequest }
-        let rawFiles = body["files"] as? [[String: Any]] ?? []
-        guard rawFiles.allSatisfy({ Set($0.keys) == ["path", "content"] }) else { throw LocalSessionError.invalidRequest }
-        let artifacts = request.files.map { LocalSessionSkillFile(relativePath: $0.path, content: $0.content) }
-        let files = self.files, origin = page.origin, generation = page.generation
-        let skill = try await Task.detached { try files.write(root: folder, name: request.name, files: artifacts, expectedDigest: request.expectedDigest, overwrite: request.overwrite, origin: origin) }.value
+        guard let name = body["name"] as? String, DesktopSkillFiles.safeName(name),
+              let digest = body["expected_digest"] as? String, digest.utf8.count <= 128,
+              let overwrite = body["overwrite"] as? NSNumber, CFGetTypeID(overwrite) == CFBooleanGetTypeID(),
+              let rawFiles = body["files"] as? [Any], rawFiles.count <= 128 else { throw LocalSessionError.invalidRequest }
+        var remaining = 512 * 1024
+        let artifacts = try rawFiles.map { raw -> LocalSessionSkillFile in
+            guard let file = raw as? [String: String], file.count == 2, let path = file["path"], path.utf8.count <= 1024,
+                  let content = file["content"], content.utf8.count <= remaining else { throw LocalSessionError.invalidRequest }
+            remaining -= content.utf8.count
+            return LocalSessionSkillFile(relativePath: path, content: content)
+        }
+        let files = self.files, origin = page.origin, generation = page.generation, grant = page.grant
+        let replace = overwrite.boolValue
+        let skill = try await Task.detached {
+            try files.write(root: folder, name: name, files: artifacts, expectedDigest: digest, overwrite: replace, origin: origin) {
+                guard !grant.isCancelled else { throw LocalSessionError.staleRequest }
+            }
+        }.value
         guard page.generation == generation else { throw LocalSessionError.staleRequest }
         let id = skillHandle(skill.directory, page: page)
         return ["ok": true, "local_id": id, "digest": skill.digest]
@@ -132,8 +187,13 @@ final class DesktopSkillsManager: NSObject, WKScriptMessageHandlerWithReply {
     private func baseline(_ body: [String: Any], folder: URL, page: Page) async throws -> [String: Any] {
         guard let localID = body["local_id"] as? String, let directory = page.skills[localID], directory == folder || directory.deletingLastPathComponent() == folder else { throw LocalSessionError.invalidRequest }
         let baseline = try JSONDecoder().decode(DesktopSkillBaseline.self, from: JSONSerialization.data(withJSONObject: body))
-        let files = self.files, origin = page.origin
-        try await Task.detached { try files.saveBaseline(baseline, directory: directory, origin: origin) }.value
+        let files = self.files, origin = page.origin, grant = page.grant
+        try await Task.detached {
+            try files.saveBaseline(baseline, directory: directory, origin: origin) {
+                guard !grant.isCancelled else { throw LocalSessionError.staleRequest }
+            }
+        }.value
+        guard !grant.isCancelled else { throw LocalSessionError.staleRequest }
         return ["ok": true]
     }
 }

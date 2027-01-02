@@ -15,3 +15,10 @@
 ## Environment reference
 
 Keep [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) aligned in the same change as owned environment readers, helper inputs, generated child bindings, defaults and workflow mappings. Document names and behavior without credential values.
+
+## Intended behavior, implementation, and tests
+
+- Use `development-patterns:spec-driven-development` when specifying, implementing, or testing system behavior.
+- Record the intended system behavior in the `SPEC.md` of the repository that implements it.
+- Treat the code as the current implementation. When it diverges from the specification, fix the code to implement the intended behavior.
+- Derive every test from the specification and assert the observable outcome it requires. Never use the current implementation alone to decide what a test should expect.

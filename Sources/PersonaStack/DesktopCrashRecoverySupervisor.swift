@@ -84,7 +84,7 @@ final class DesktopCrashRecoverySupervisor {
     init(preferences: UserDefaults = .standard,
          processRunner: any DesktopCrashRecoveryProcessRunning = SystemDesktopCrashRecoveryProcessRunner(),
          bundleURL: URL = Bundle.main.bundleURL,
-         bundleIdentifier: String = Bundle.main.bundleIdentifier ?? "ai.personastack.desktop",
+         bundleIdentifier: String = DesktopBuild.bundleID,
          loginSessionID: @escaping @MainActor () -> String? = { DesktopCrashRecoverySupervisor.currentLoginSessionID() },
          shouldRestartForRelay: @escaping @MainActor () -> Bool = { DesktopCrashRecoverySupervisor.currentRelayAllowsRecovery() },
          schedule: @escaping (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, action in

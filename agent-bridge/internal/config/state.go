@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 	"github.com/personastack/macos/agent-bridge/internal/runtime"
 )
 
@@ -239,7 +240,7 @@ func DefaultFileStore() (FileStore, error) {
 	if err != nil {
 		return FileStore{}, fmt.Errorf("resolve user home: %w", err)
 	}
-	return NewFileStore(filepath.Join(home, "Library", "Application Support", "PersonaStack", "AgentBridge", "state.json")), nil
+	return NewFileStore(filepath.Join(buildinfo.Current().BridgeDirectory(home), "state.json")), nil
 }
 func NewFileStore(path string) FileStore { return NewFileStoreWithSecrets(path, KeychainStore{}) }
 func NewFileStoreWithSecrets(path string, secrets SecretStore) FileStore {

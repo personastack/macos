@@ -364,3 +364,34 @@ func TestDesktopAgentBridgeSetupPreservesFormerConnectorEntryAndBackup(t *testin
 		t.Fatal("native backup changed")
 	}
 }
+
+func TestParallelProfileMutationPreservesSiblingConfig(t *testing.T) {
+	t.Parallel()
+	b, _, path := installedFixture(t)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "same.yaml")
+	err = os.Symlink(path, alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockNativeConfig(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	_, err = ConfigureBinding(&b, true)
+	if err == nil || !strings.Contains(err.Error(), "busy:") {
+		t.Fatalf("repair during sibling write: %v", err)
+	}
+	err = RemoveOwned(b)
+	if err == nil || !strings.Contains(err.Error(), "busy:") {
+		t.Fatalf("remove during sibling write: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("sibling config changed: %v", err)
+	}
+}

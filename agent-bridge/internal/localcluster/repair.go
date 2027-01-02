@@ -16,7 +16,7 @@ import (
 func (runtime *Runtime) repairBootstrap(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	healthErr := runtime.checkBootstrap(ctx)
+	healthErr := runtime.checkBootstrap(ctx, 90*time.Second)
 	if healthErr == nil {
 		return nil
 	}
@@ -42,7 +42,7 @@ func (runtime *Runtime) repairBootstrap(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create missing provisioner: %w", err)
 	}
-	return runtime.checkBootstrap(ctx)
+	return runtime.checkBootstrap(ctx, 90*time.Second)
 }
 
 // Both streams come from the same verified source renderer as fresh bootstrap.

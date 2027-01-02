@@ -1,3 +1,11 @@
+# 2027-01-01 - Parallel Dev and production on macOS
+
+Eric requires Dev and production to work concurrently under the same macOS login. Both use one standalone CUA daemon with independent sessions, simultaneous iMessage relays, separate managed VMs and independent background agents. Each installation retains its own account and configuration reservation. The developer coordinates overlapping actions on shared desktop resources and Messages conversations. This supersedes the single local control owner across installations in the September 2026 decision.
+
+# 2026-12-31 - On-demand Desktop Control and local files
+
+Eric chose to extend the existing desktop assignment to local file operations and selective transfers for both cloud and desktop agents. Start control on the first desktop action. Keep ordinary development on the Mac and use conversation context for project paths. Opening an app leaves chat previews alone. A requested preview or attachment can transfer the selected result. This supersedes the file-tool retirement in the October decisions. The locked-screen helper remains retired.
+
 # 2026-10-11 - Persona concern notification presentation
 
 - Decision: Eric requests the persona picture as the notification icon, `<Persona name> raised a concern` as the title, and truncated concern content as the body. This supersedes the generic-content restriction in the 2026-09-15 notification decision. The hosted app projects bounded API-owned content and artwork to the origin-checked native bridge. Notification navigation retains the current authorization checks. This request does not authorize a release.

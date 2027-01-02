@@ -65,6 +65,7 @@ public struct AgentBridgePageCommand: Sendable {
 public struct AgentBridgeDocumentScope: Sendable {
     public private(set) var documentID = UUID()
     public private(set) var scope = ""
+    public var retainedPreparations: Set<UUID> { Set(preparations.keys) }
     private var preparations: [UUID: Date] = [:]
     public init() {}
     public mutating func synchronize(_ scope: String) {

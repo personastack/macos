@@ -449,6 +449,7 @@ private final class IMessageCoordinatorRandom: @unchecked Sendable {
         }
         deps.showReview = { [state] review, _ in
             state.reviews += 1
+            #expect(review.appOrigin == config.appOrigin)
             #expect(review.workspaceName == "Team workspace" && review.macName == "Fixture Mac" && review.accountLabel == "Native Messages account")
             #expect(review.conversations.map(\.metadata.guid) == state.expectedReviewGUIDs)
             return state.acceptReview ? .init(readEnabled: state.reviewRead, sendEnabled: state.reviewSend) : nil
@@ -647,6 +648,26 @@ func iMessageSetupManagerCreatesOnceAndRecoversCanonicalIDAfterLostResponse(lost
     #expect(try fixture.store.loadPendingEnrollment() == nil)
     #expect(await fixture.transport.mutations == ["/user/imessage/setup/reauthorize"])
     try await fixture.cleanup()
+}
+
+@Test @MainActor func iMessageSetupManagerSiblingApprovalDoesNotGrantPermissionOnSameServer() async throws {
+    let live = try IMessageCoordinatorFixture(restored: true)
+    let dev = try IMessageCoordinatorFixture()
+    live.state.acceptReview = true
+    let liveScope = try await live.prepareSelection()
+    _ = try await live.apply("confirm", scope: liveScope)
+    let beginning = try await dev.apply("begin")
+    let devScope = try #require(beginning["scope"] as? String)
+    _ = try await dev.apply("continue", scope: devScope)
+    _ = try await dev.apply("check_permissions", scope: devScope)
+    await #expect(throws: IMessageSetupCoordinatorError.permissionRequired) {
+        _ = try await dev.apply("allow_metadata", scope: devScope)
+    }
+    #expect(dev.state.relayRetains == 0 && dev.state.automationRequests == 0)
+    #expect(!dev.preferences.bool(forKey: IMessagePreferenceKeys.relayEnabled(.production)))
+    try await dev.cleanup()
+    #expect(live.preferences.bool(forKey: IMessagePreferenceKeys.relayEnabled(.production)))
+    try await live.cleanup()
 }
 
 @Test @MainActor func iMessageSetupManagerRequiresExplicitPermissionsAndBackgroundBeforeMetadata() async throws {

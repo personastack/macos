@@ -8,6 +8,7 @@ import ServiceManagement
 enum CuaSetupReadiness: Equatable, Sendable {
     case unknown
     case absent
+    case updateAvailable
     case installed
     case stopped
     case permissions(CuaDriverPermissionSnapshot)
@@ -26,6 +27,7 @@ enum CuaSetupReadiness: Equatable, Sendable {
         switch self {
         case .unknown: "Check CUA on this Mac to find the next step."
         case .absent: "Install CUA to let your agents control this Mac."
+        case .updateAvailable: CuaDriverInstallError.updateAvailable.localizedDescription
         case .installed: "CUA is installed. Check its connection to continue."
         case .stopped: "CUA is installed but isn't running. Start CUA to continue."
         case .ready: "CUA is running and its permissions are ready."
@@ -116,10 +118,10 @@ struct DesktopControlPresentation: Equatable, Sendable {
             message = "Server change needs attention"
         } else if cleanupFailed {
             state = .needsAttention
-            message = "Remote control stopped. Cleanup needs attention."
+            message = "Desktop Control cleanup needs attention."
         } else if cleanupPending {
             state = .paused
-            message = "Stopping remote control…"
+            message = "Stopping Desktop Control…"
         } else if hasError {
             state = .needsAttention
             message = "Desktop Control needs attention"
@@ -128,7 +130,7 @@ struct DesktopControlPresentation: Equatable, Sendable {
             message = "Desktop Control is off"
         } else if paused {
             state = .paused
-            message = connected ? "Remote control paused. Connection active." : "Remote control paused. Disconnected."
+            message = connected ? "Desktop Control paused. Connection active." : "Desktop Control paused. Disconnected."
         } else if let sessionMessage {
             state = .needsAttention
             message = sessionMessage
@@ -142,13 +144,13 @@ struct DesktopControlPresentation: Equatable, Sendable {
             }
         } else if !connected || readiness != "ready" {
             state = .connecting
-            message = "Connecting to PersonaStack…"
+            message = "Connecting Desktop Control…"
         } else if activity != nil {
             state = .controlling
-            message = "Remote control active"
+            message = "Desktop Control active"
         } else {
             state = .ready
-            message = "Ready for remote control"
+            message = "Desktop Control is ready"
         }
         self.activity = connected && !paused && !cleanupPending && !cleanupFailed && !environmentSwitchPending
             && trustedConfiguration ? activity : nil

@@ -1,4 +1,5 @@
 import Darwin
+import PersonaStackCore
 import Foundation
 import AppKit
 
@@ -21,12 +22,15 @@ final class DesktopApplicationInstanceLock {
     private let path: String
     private var descriptor: Int32 = -1
 
+    static func lockPath(bundleID: String, directory: URL) -> String {
+        directory.appendingPathComponent("\(bundleID).instance-\(getuid()).lock", isDirectory: false).path
+    }
+
     init(path: String? = nil) {
         if let path {
             self.path = path
         } else {
-            self.path = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ai.personastack.desktop.instance-\(getuid()).lock", isDirectory: false).path
+            self.path = Self.lockPath(bundleID: DesktopBuild.bundleID, directory: FileManager.default.temporaryDirectory)
         }
     }
 
@@ -69,7 +73,7 @@ final class DesktopApplicationInstanceLock {
     static func acquireOrActivateExisting(
         lock: DesktopApplicationInstanceLock = shared,
         applications: () -> [any DesktopApplicationActivating] = {
-            NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+            NSRunningApplication.runningApplications(withBundleIdentifier: DesktopBuild.bundleID)
         }
     ) -> Bool {
         guard !lock.acquire() else { return true }

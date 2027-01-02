@@ -66,7 +66,11 @@ public enum HarnessActivityReporter {
         configuration.timeoutIntervalForRequest = 5; configuration.timeoutIntervalForResource = 6
         let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
+#if os(macOS)
+        return try await session.boundedControlResponse(for: request, limit: 8191, statusOnlyOnError: true)
+#else
         return try await session.data(for: request)
+#endif
     }
 }
 

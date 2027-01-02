@@ -148,6 +148,7 @@ public enum CuaDriverInstallError: Error, Equatable, Sendable {
     case invalidLayout
     case invalidSignature
     case incompatibleRuntime
+    case updateAvailable
 }
 
 extension CuaDriverInstallError: LocalizedError {
@@ -155,6 +156,8 @@ extension CuaDriverInstallError: LocalizedError {
         switch self {
         case .installationNotWritable:
             "CUA must be installed in /Applications for its permission setup. An administrator must install CuaDriver.app there, then choose Check Again."
+        case .updateAvailable:
+            "CUA \(CuaDriverCompatibility.previousVersion) needs an update to \(CuaDriverCompatibility.version). Update CUA keeps a backup in Applications. Quit the older CUA process after other clients finish using it."
         case .incompatibleRuntime:
             "The installed CUA version is not compatible with this PersonaStack release. PersonaStack will not replace or downgrade it."
         case .invalidSignature, .checksumMismatch:
@@ -205,6 +208,7 @@ public struct CuaDriverInstallation: Equatable, Sendable {
 /// Reuses a compatible signed Cua Driver app, or installs the pinned release into
 /// /Applications. CUA’s own permission command requires this upstream path.
 public actor CuaDriverInstaller {
+    package static let applicationDestination = URL(fileURLWithPath: "/Applications/CuaDriver.app", isDirectory: true)
     private let supportDirectory: URL
     private let fileManager: FileManager
     private let processRunner: any CuaProcessRunning
@@ -213,8 +217,8 @@ public actor CuaDriverInstaller {
     private let downloadTimeout: TimeInterval
 
     public init(
-        supportDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("PersonaStack/DesktopControl", isDirectory: true),
+        supportDirectory: URL = DesktopBuild.current.supportDirectory
+            .appendingPathComponent("DesktopControl", isDirectory: true),
         fileManager: FileManager = .default,
         processRunner: any CuaProcessRunning = SystemCuaProcessRunner(),
         session: URLSession = .shared,
@@ -227,7 +231,7 @@ public actor CuaDriverInstaller {
         self.session = session
         self.downloadTimeout = downloadTimeout
         self.externalApplicationURLs = externalApplicationURLs ?? [
-            URL(fileURLWithPath: "/Applications/CuaDriver.app", isDirectory: true),
+            Self.applicationDestination,
         ]
     }
 
@@ -248,12 +252,16 @@ public actor CuaDriverInstaller {
         try await install(progress: { _ in })
     }
 
-    public func install(progress: CuaInstallProgress) async throws -> CuaDriverInstallation {
+    public func install(updating: Bool = false, progress: CuaInstallProgress) async throws -> CuaDriverInstallation {
         await progress(.checking)
         try Task.checkCancellation()
-        if let existing = try discoverExisting() {
-            await progress(.installed)
-            return existing
+        do {
+            if let existing = try discoverExisting() {
+                await progress(.installed)
+                return existing
+            }
+        } catch CuaDriverInstallError.updateAvailable where updating {
+            // Only the local Update CUA action may replace the previous pin.
         }
         guard let applicationDestination = externalApplicationURLs.last else { throw CuaDriverInstallError.invalidLayout }
         let applicationsDirectory = applicationDestination.deletingLastPathComponent()
@@ -315,16 +323,27 @@ public actor CuaDriverInstaller {
         try Task.checkCancellation()
         await progress(.installing)
         try Task.checkCancellation()
-        let installed = try placeValidatedApplication(application, at: applicationDestination)
+        let installed = try placeValidatedApplication(application, at: applicationDestination, updating: updating)
         try Task.checkCancellation()
         await progress(.installed)
         return installed
     }
 
     /// The final location is the authority, including when another installer wins
-    /// placement. Never overwrite or remove a shared installation.
-    func placeValidatedApplication(_ application: URL, at destination: URL) throws -> CuaDriverInstallation {
-        if !fileManager.fileExists(atPath: destination.path) {
+    /// placement. Recheck the old signature and digest after the download.
+    func placeValidatedApplication(_ application: URL, at destination: URL,
+                                   updating: Bool = false) throws -> CuaDriverInstallation {
+        if fileManager.fileExists(atPath: destination.path) {
+            do { return try validateExternalApplication(at: destination) }
+            catch CuaDriverInstallError.updateAvailable where updating {
+                try Task.checkCancellation()
+                let backup = "CuaDriver-\(CuaDriverCompatibility.previousVersion)-\(UUID().uuidString).backup"
+                do {
+                    _ = try fileManager.replaceItemAt(destination, withItemAt: application, backupItemName: backup,
+                        options: [.usingNewMetadataOnly, .withoutDeletingBackupItem])
+                } catch { throw CuaDriverInstallError.placementFailed }
+            }
+        } else {
             do { try fileManager.moveItem(at: application, to: destination) }
             catch {
                 guard fileManager.fileExists(atPath: destination.path) else {
@@ -353,8 +372,16 @@ public actor CuaDriverInstaller {
         let checksum = try verificationCommand(URL(fileURLWithPath: "/usr/bin/shasum"),
                                              arguments: ["-a", "256", executableURL.path])
         guard checksum.status == 0,
-              String(decoding: checksum.stdout, as: UTF8.self).split(whereSeparator: \.isWhitespace).first
-                == Substring(CuaDriverCompatibility.executableSHA256) else {
+              let digest = String(decoding: checksum.stdout, as: UTF8.self).split(whereSeparator: \.isWhitespace).first else {
+            throw CuaDriverInstallError.checksumMismatch
+        }
+        if digest == CuaDriverCompatibility.previousExecutableSHA256,
+           info["CFBundleShortVersionString"] as? String == CuaDriverCompatibility.previousVersion,
+           applicationURL == externalApplicationURLs.last,
+           try applicationURL.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false {
+            throw CuaDriverInstallError.updateAvailable
+        }
+        guard digest == CuaDriverCompatibility.executableSHA256 else {
             throw CuaDriverInstallError.checksumMismatch
         }
         let manifestResult = try run(executableURL, ["manifest", "--pretty"])

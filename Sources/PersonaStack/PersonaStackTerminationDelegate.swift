@@ -80,7 +80,7 @@ final class PersonaStackTerminationDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         DesktopNotificationCoordinator.shared.install()
-        DesktopNotificationCoordinator.shared.installConcernNavigation { [weak self] in self?.openMainPage($0) }
+        DesktopNotificationCoordinator.shared.installNotificationNavigation { [weak self] in self?.openMainPage($0) }
         ChatWindowManager.shared.navigateMainWindow = { [weak self] in self?.openMainPage($0) }
         StackWindowManager.shared.navigateMainWindow = { [weak self] in self?.openMainPage($0) }
         // The authenticated receiver belongs to the app, not Desktop Control
@@ -88,9 +88,10 @@ final class PersonaStackTerminationDelegate: NSObject, NSApplicationDelegate {
         _ = MainWebViewHost.shared
         DesktopUpdater.shared.start()
         Task { @MainActor in
+            guard !DesktopBuild.isDev else { return }
             do { try await AgentBridgeUpdateHandoff.shared.restoreAtLaunch() }
             catch {
-                UserDefaults.standard.set("Background agents could not resume after the update. Try Enable Background Agents again.",
+                UserDefaults.standard.set("Background work could not resume after the update. Check Run Agent Personas on This Mac and Hermes and OpenClaw in Settings.",
                                           forKey: AgentBridgeService.errorKey)
             }
         }
@@ -166,7 +167,7 @@ final class PersonaStackTerminationDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        guard phase == .idle, urls.count == 1, let url = urls.first else { return }
+        guard !DesktopBuild.isDev, phase == .idle, urls.count == 1, let url = urls.first else { return }
         if let handoff = try? IMessageSetupHandoff.parseDeepLink(url) {
             pendingIMessageSavedHandoff = nil
             if let openIMessageSetup { openIMessageSetup(handoff) } else { pendingIMessageHandoff = handoff }

@@ -111,13 +111,11 @@ private final class AgentBridgeFixtureLifecycle: AgentBridgeUpdateLifecycle {
         #expect(throws: AgentBridgeFailure.invalidRequest) { try AgentBridgePageCommand.parse(path) }
     }
 
-    @Test func longSocketPathUsesOnlyFixedNativeUserPrivateFallback() {
-        let normal = URL(fileURLWithPath: "/Users/test/Library/Application Support/PersonaStack/AgentBridge")
-        #expect(AgentBridgeNativePaths.controlDirectory(for: normal) == normal)
-        let long = URL(fileURLWithPath: "/Users/" + String(repeating: "x", count: 100) + "/Library/Application Support/PersonaStack/AgentBridge")
-        let fallback = AgentBridgeNativePaths.controlDirectory(for: long)
-        #expect(fallback.path.hasPrefix("/private/tmp/personastack-agent-bridge-"))
-        #expect(fallback.appendingPathComponent("control.sock").path.utf8.count <= 103)
+    @Test func clusterCredentialsStayWithTheirOwnInstallation() {
+        #expect(DesktopBuild.production.clusterInstallationService == "ai.personastack.desktop.local-cluster-installation")
+        #expect(DesktopBuild.production.clusterCustodyService == "ai.personastack.desktop.local-cluster-custody")
+        #expect(DesktopBuild.dev.clusterInstallationService == "ai.personastack.desktop.dev.local-cluster-installation")
+        #expect(DesktopBuild.dev.clusterCustodyService == "ai.personastack.desktop.dev.local-cluster-custody")
     }
 
     @Test func responseEnvelopeRejectsForeignIDAndAmbiguousResults() throws {
@@ -153,6 +151,9 @@ private final class AgentBridgeFixtureLifecycle: AgentBridgeUpdateLifecycle {
             try scope.consume(id, scope: scope.scope, documentID: document, now: now)
         }
         let expired = UUID(); try scope.retain(expired, now: now)
+        let current = UUID()
+        try scope.retain(current, now: now.addingTimeInterval(300))
+        #expect(scope.retainedPreparations == Set([current]))
         #expect(throws: AgentBridgeFailure.scopeChanged) {
             try scope.consume(expired, scope: scope.scope, documentID: document, now: now.addingTimeInterval(300))
         }

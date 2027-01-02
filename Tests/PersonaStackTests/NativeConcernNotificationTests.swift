@@ -63,7 +63,7 @@ struct NativeConcernNotificationTests {
         let delegate = PersonaStackTerminationDelegate(shutdown: { true }, terminate: { _ in }, timeout: .seconds(1),
             navigateMainWindow: { destinations.append($0) }, registrationService: isolatedLoginRegistrationService())
         let notifications = DesktopNotificationCoordinator()
-        notifications.installConcernNavigation { delegate.openMainPage($0) }
+        notifications.installNotificationNavigation { delegate.openMainPage($0) }
         notifications.handleResponse(requestIdentifier: request.identifier, actionIdentifier: UNNotificationDefaultActionIdentifier,
             userInfo: request.content.userInfo, appURL: appURL)
         #expect(destinations.isEmpty)

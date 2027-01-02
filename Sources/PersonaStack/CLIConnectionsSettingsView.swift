@@ -32,8 +32,14 @@ struct CLIConnectionsSettingsView: View {
             Button("Refresh", systemImage: "arrow.clockwise") { refreshID = UUID() }
                 .disabled(!context.enabled)
         }
+        if DesktopBuild.isDev {
+            Text("For Dev, point CODEX_HOME or CLAUDE_CONFIG_DIR to the personastack-dev folder inside your selected profile.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
         if !settings.hasTrustedConfiguration {
-            Text("Save all three URLs in Settings → Servers first.").foregroundStyle(.secondary)
+            Text("Save all three URLs in \(DesktopBuild.serverSettingsPath) first.").foregroundStyle(.secondary)
         } else if settings.isApplying || controller.busy {
             ProgressView(settings.isApplying ? "Changing servers…" : "Updating CLI connection…")
                 .controlSize(.small)

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,8 +39,12 @@ type sealedLimaManifest struct {
 func (runtime *Runtime) verifyBundle(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	for _, identity := range []struct{ path, identifier string }{{runtime.options.BundleDirectory, "ai.personastack.desktop"}, {runtime.lima, "ai.personastack.desktop.lima"}} {
-		requirement := `anchor apple generic and certificate leaf[subject.OU] = "5T2T8KL852" and certificate leaf = H"bbafb291a3d54ff75ea476a66b60878a81754e4d" and identifier "` + identity.identifier + `"`
+	build := buildinfo.Current()
+	for _, identity := range []struct{ path, identifier string }{
+		{runtime.options.BundleDirectory, build.BundleID()},
+		{runtime.lima, build.BundleID() + ".lima"},
+	} {
+		requirement := signatureRequirement(build, identity.identifier)
 		// codesign requires '=' to distinguish inline text from a requirement file.
 		_, err := runtime.command(ctx, "verify_signature", "/usr/bin/codesign", []string{"--verify", "--strict", "--deep", "--test-requirement", "=" + requirement, identity.path}, nil, false)
 		if err != nil {
@@ -55,6 +60,16 @@ func (runtime *Runtime) verifyBundle(ctx context.Context) error {
 		return runtimeFailure(ctx, ReasonComponentUnverified, err)
 	}
 	return runtime.verifySealedManifest(ctx)
+}
+
+// Local Dev artifacts are ad hoc signed. Only the Dev helper accepts
+// those identifiers. Both variants still require a sealed launcher.
+func signatureRequirement(build buildinfo.Build, identifier string) string {
+	requirement := `identifier "` + identifier + `"`
+	if build == buildinfo.Dev {
+		return requirement
+	}
+	return `anchor apple generic and certificate leaf[subject.OU] = "5T2T8KL852" and certificate leaf = H"bbafb291a3d54ff75ea476a66b60878a81754e4d" and ` + requirement
 }
 
 var signatureFlags = regexp.MustCompile(`flags=0x([0-9a-fA-F]+)`)

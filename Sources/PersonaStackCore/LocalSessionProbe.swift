@@ -21,10 +21,18 @@ public struct LocalSessionProfileTarget: Sendable {
 }
 
 public enum LocalSessionProbe {
-    /// Only the detected profile and existing named shell-profile directories are selectable.
+    static let devDirectory = "personastack-dev"
+
+    private static func canUseDevProfile(_ directory: URL) -> Bool {
+        var info = stat()
+        guard lstat(directory.path, &info) == 0 else { return errno == ENOENT }
+        return info.st_mode & S_IFMT == S_IFDIR && info.st_uid == getuid() && info.st_mode & 0o077 == 0
+    }
+
+    /// Use a separate CLI configuration beneath each selected profile for Dev.
     /// This reads directory metadata. It never creates profiles or reads their credentials.
     public static func profiles(_ harness: LocalSessionHarness, current: LocalSessionHarnessProbe,
-                                manager: FileManager = .default) -> [LocalSessionProfileTarget] {
+                                manager: FileManager = .default, build: DesktopBuild = .current) -> [LocalSessionProfileTarget] {
         let component = harness == .codex ? "codex" : "claude"
         let named: [(String, URL)] = [("Personal", current.home.appendingPathComponent(".ai/eg/" + component)),
                                      ("Work", current.home.appendingPathComponent(".ai/epic/" + component))]
@@ -32,21 +40,32 @@ public enum LocalSessionProbe {
                 var directory: ObjCBool = false
                 return manager.fileExists(atPath: path.path, isDirectory: &directory) && directory.boolValue
             }
-        let canonicalCurrent = current.profile.resolvingSymlinksInPath().standardizedFileURL
+        var canonicalCurrent = current.profile.resolvingSymlinksInPath().standardizedFileURL
+        if canonicalCurrent.lastPathComponent == devDirectory {
+            guard build == .dev else { return [] }
+            canonicalCurrent.deleteLastPathComponent()
+        }
         let match = named.first { $0.1.resolvingSymlinksInPath().standardizedFileURL == canonicalCurrent }
-        let candidates = [(match.map { $0.0 + " (current)" } ?? "Current profile", match?.1 ?? current.profile)] + named
+        let candidates = [(match.map { $0.0 + " (current)" } ?? "Current profile", match?.1 ?? canonicalCurrent)] + named
         var seen = Set<String>()
-        return candidates.compactMap { label, source in
-            let profile = source.resolvingSymlinksInPath().standardizedFileURL
-            guard seen.insert(profile.path).inserted else { return nil }
+        let targets: [LocalSessionProfileTarget] = candidates.compactMap { label, source in
+            let base = source.resolvingSymlinksInPath().standardizedFileURL
+            guard base.lastPathComponent != devDirectory else { return nil }
+            guard seen.insert(base.path).inserted else { return nil }
+            let profile = build == .dev ? base.appendingPathComponent(devDirectory, isDirectory: true) : base
+            if build == .dev && !canUseDevProfile(profile) { return nil }
             var environment = current.environment
             environment[harness == .codex ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"] = profile.path
             let installation = LocalSessionHarnessProbe(executable: current.executable.resolvingSymlinksInPath(),
                 home: current.home, profile: profile, shell: current.shell, environment: environment)
             var directory: ObjCBool = false
             let exists = manager.fileExists(atPath: profile.path, isDirectory: &directory) && directory.boolValue
-            return LocalSessionProfileTarget(label: label, source: source.standardizedFileURL, installation: installation, directoryExists: exists)
+            return LocalSessionProfileTarget(label: build == .dev ? label + " · Dev" : label,
+                source: source.standardizedFileURL, installation: installation, directoryExists: exists)
         }
+        // Never fall through to a different account when the selected profile is unsafe.
+        guard targets.first?.source == candidates[0].1.standardizedFileURL else { return [] }
+        return targets
     }
 
     public static func loginShell() throws -> URL {

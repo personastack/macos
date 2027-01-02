@@ -9,9 +9,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 )
 
 const RequestTimeout = 8 * time.Second
@@ -22,7 +23,7 @@ func DefaultDirectory() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve native home: %w", err)
 	}
-	return filepath.Join(home, "Library", "Application Support", "PersonaStack", "AgentBridge"), nil
+	return buildinfo.Current().BridgeDirectory(home), nil
 }
 func EnsurePrivateDirectory(path string) error {
 	err := os.MkdirAll(path, 0o700)
@@ -70,15 +71,14 @@ func Serve(ctx context.Context, directory string, controller *Controller) error 
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(directory, "control.sock")
-	if len(path) > 103 {
-		socketDirectory := filepath.Join("/private/tmp", "personastack-agent-bridge-"+strconv.Itoa(os.Geteuid()))
+	socketDirectory := buildinfo.Current().SocketDirectory(directory, os.Geteuid())
+	if socketDirectory != directory {
 		err = EnsurePrivateDirectory(socketDirectory)
 		if err != nil {
 			return err
 		}
-		path = filepath.Join(socketDirectory, "control.sock")
 	}
+	path := filepath.Join(socketDirectory, "control.sock")
 	info, err := os.Lstat(path)
 	if err == nil {
 		if info.Mode()&os.ModeSocket == 0 || !ownedFile(info) {

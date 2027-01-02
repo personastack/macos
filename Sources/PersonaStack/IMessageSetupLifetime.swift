@@ -6,9 +6,11 @@ enum IMessageSetupLifetimeError: Error, Equatable, LocalizedError {
     case applicationsRequired, signatureRequired, backgroundApprovalRequired
     var errorDescription: String? {
         switch self {
-        case .applicationsRequired: "Install PersonaStack in Applications with the PersonaStack installer. Then reopen the app."
-        case .signatureRequired: "PersonaStack's app signature could not be verified. Reinstall with the PersonaStack installer."
-        case .backgroundApprovalRequired: "Allow PersonaStack in System Settings → General → Login Items & Extensions."
+        case .applicationsRequired: DesktopLoginItemRegistration.applicationsMessage
+        case .signatureRequired: DesktopBuild.isDev
+            ? "PersonaStack Dev's signature could not be verified. Rebuild the Dev app."
+            : "PersonaStack's app signature could not be verified. Reinstall with the PersonaStack installer."
+        case .backgroundApprovalRequired: "Allow \(DesktopBuild.displayName) in System Settings → General → Login Items & Extensions."
         }
     }
 }

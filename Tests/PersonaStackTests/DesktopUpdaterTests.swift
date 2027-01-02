@@ -41,6 +41,17 @@ private final class RestartConfirmationState {
 }
 
 @Suite struct DesktopUpdaterTests {
+    @Test @MainActor func devCannotStartSparkleEvenWithProductionFeed() {
+        let preferences = isolatedUpdatePreferences()
+        let client = FakeDesktopUpdateClient(preferences: preferences)
+        let updater = DesktopUpdater(updaterFactory: { _, _ in client }, preferences: preferences,
+                                     registrationService: isolatedLoginRegistrationService())
+        updater.start(publicKey: Data(repeating: 3, count: 32).base64EncodedString(),
+                      feed: DesktopUpdatePolicy.feedURL, build: .dev)
+        #expect(!client.didStart)
+        #expect(!updater.isAvailable)
+    }
+
     @Test @MainActor func validatesFeedAndPersistsSparklePreferenceThroughClient() {
         let preferences = isolatedUpdatePreferences()
         let client = FakeDesktopUpdateClient(preferences: preferences)

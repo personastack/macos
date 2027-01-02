@@ -13,13 +13,14 @@ final class AgentBridgeSetupManager: NSObject, WKScriptMessageHandlerWithReply {
         var profiles: [String: AgentBridgeProfile] = [:]
         var agentChoices: [String: String] = [:]
         var preparedTargets: [UUID: AgentBridgePreparedTarget] = [:]
+        var enrolling = Set<UUID>()
         var pendingEnrollments: [UUID: (AgentBridgePreparedTarget, AgentBridgeEnrollment)] = [:]
         var cookiesFingerprint: Data?
         var retired = false
         init(_ configuration: DesktopEnvironmentConfiguration) { self.configuration = configuration }
         func invalidate() {
             authority.invalidate(); profiles.removeAll(); agentChoices.removeAll(); preparedTargets.removeAll()
-            pendingEnrollments.removeAll(); cookiesFingerprint = nil
+            enrolling.removeAll(); pendingEnrollments.removeAll(); cookiesFingerprint = nil
         }
     }
     private let pages = NSMapTable<WKWebView, Page>.weakToStrongObjects()
@@ -199,6 +200,8 @@ final class AgentBridgeSetupManager: NSObject, WKScriptMessageHandlerWithReply {
         guard let preparation = result.preparationID, let publicKey = result.devicePublicKey, let expires = result.expiresAt,
               result.profileCandidateID == profile, Data(base64Encoded: publicKey)?.count == 32 else { throw AgentBridgeFailure.scopeChanged }
         try page.authority.retain(preparation)
+        let live = page.authority.retainedPreparations
+        page.preparedTargets = page.preparedTargets.filter { live.contains($0.key) }
         page.preparedTargets[preparation] = preparedTarget(command, candidate: candidate)
         let response: [String: Any] = ["ok": true, "desktop_preparation": [
             "preparation_id": preparation.uuidString.lowercased(), "device_public_key": publicKey,
@@ -270,7 +273,11 @@ final class AgentBridgeSetupManager: NSObject, WKScriptMessageHandlerWithReply {
             page.pendingEnrollments.removeValue(forKey: preparation)
             return response
         }
+        // Reserve space before pairing so repairable bindings never need to be evicted.
+        guard page.pendingEnrollments.count + page.enrolling.count < 64 else { throw AgentBridgeFailure.cleanupRequired }
         guard let target = page.preparedTargets.removeValue(forKey: preparation) else { throw AgentBridgeFailure.scopeChanged }
+        page.enrolling.insert(preparation)
+        defer { page.enrolling.remove(preparation) }
         try page.authority.consume(preparation, scope: command.scope, documentID: document)
         let payload: [String: AgentBridgeValue] = ["preparation_id": .string(preparation.uuidString.lowercased()),
             "code": .string(command.code!), "document_id": .string(document.uuidString.lowercased())]
@@ -278,6 +285,7 @@ final class AgentBridgeSetupManager: NSObject, WKScriptMessageHandlerWithReply {
         try current(page, scope: command.scope, document: document)
         guard result.bindingKey.environmentID == page.configuration.appOrigin, result.personaID == target.persona else { throw AgentBridgeFailure.scopeChanged }
         // Pairing is complete. A selection/readiness retry reuses this exact binding.
+        page.enrolling.remove(preparation)
         page.pendingEnrollments[preparation] = (target, result)
         let response = try await completeEnrollment(page: page, cookies: cookies, scope: command.scope, document: document,
             view: view, target: target, binding: result.bindingKey)
@@ -662,7 +670,7 @@ final class AgentBridgeSetupManager: NSObject, WKScriptMessageHandlerWithReply {
     private static func confirmStopForDisconnect(persona: String) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Stop assigned work before disconnecting?"
-        alert.informativeText = "Disconnecting \(persona) stops its PersonaStack-assigned run. Background Agents wait for the API and local runtime to settle before revoking this connection."
+        alert.informativeText = "Disconnecting \(persona) stops its PersonaStack-assigned run. PersonaStack waits for active work to stop before revoking this connection."
         alert.addButton(withTitle: "Stop and Disconnect")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn

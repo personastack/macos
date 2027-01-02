@@ -12,13 +12,15 @@ Install and configure your runtime first. PersonaStack uses its existing profile
 6. If OpenClaw MCP Apps is disabled, review its separate native approval. Enabling Apps adds HTML App capability and an extra local sandbox listener. Repair may restart the selected gateway. Cancel leaves the profile configuration unchanged. Approve gateway Repair separately when asked.
 7. Wait for the connection's readiness report. Use **Send test wake** for a bounded assigned task. For Hermes, also ask the persona in chat to call `my_persona_info` and check the returned identity. These tasks may use your AI provider.
 
+When running Dev and production together, select different profiles and gateway ports. Both helpers can update the selected profile’s MCP entries in Hermes `config.yaml` or OpenClaw `openclaw.json`. Verify the intended profile before repairing or removing a connection.
+
 One profile connects to one persona. Repeat these steps with other profiles to connect several personas on the same Mac. Profiles already linked elsewhere cannot be selected. OpenClaw agents that share one profile also share its connection. Assigned work uses the selected agent. Configure an agent in OpenClaw first if the profile explicitly has none. PersonaStack currently requires strict JSON profile configs. JSON5 profiles are reported as unavailable and remain unchanged.
 
 The connection controls require the macOS app. A connection on another Mac is shown as read-only on this Mac. The ordinary CLI setup remains available for Codex, Claude Code, OpenCode and Pi.
 
 ## Background work and status
 
-Closing app windows or choosing Quit leaves enabled background agents running. Open the menu-bar icon's **Hermes/OpenClaw** menu and choose **Stop Background Agents** to stop them. Finish assigned work or use the persona's existing **Stop** action first. If macOS blocks background permission, allow PersonaStack in **System Settings → General → Login Items & Extensions**, then retry.
+Closing app windows or choosing Quit leaves enabled background agents running. Choose **Connect Hermes or OpenClaw…** in the menu bar, then **Stop Hermes and OpenClaw**. This leaves managed local personas alone. Finish assigned work or use the persona's existing **Stop** action first. If macOS blocks background permission, allow PersonaStack in **System Settings → General → Login Items & Extensions**, then retry.
 
 Connection status reports readiness and work assigned by PersonaStack. It does not report other work started inside your runtime. A ready connection does not prove the entire native profile is idle. Sleep and sign-out make the Mac unavailable for new work.
 
@@ -42,6 +44,6 @@ Failure after the old connection is revoked leaves the persona paused. Select th
 
 **Disconnect** affects the selected profile only. Review the confirmation. Active assigned work requires explicit Stop consent. The app checks both cloud and local idle state before revoking the connection. It removes only its matching owned tools entry. Edited or conflicting entries need manual review. Other profiles and third-party runtimes remain installed.
 
-Use the normal updater for app replacement. It waits for assigned work and blocks an unfinished migration. Before manually replacing the app bundle, finish assigned work and choose **Stop Background Agents**. Start the new app and enable background agents again. Do not overwrite a running helper's app bundle.
+Use the normal updater for app replacement. It waits for assigned work and blocks an unfinished migration. Before manually replacing the app bundle, finish assigned work and choose **Settings → Hermes and OpenClaw → Stop Hermes and OpenClaw**. Start the new app and choose **Resume Hermes and OpenClaw**. Do not overwrite a running helper's app bundle.
 
 Configuration backups and native runtime files can remain after disconnection. Review them locally before removing anything.

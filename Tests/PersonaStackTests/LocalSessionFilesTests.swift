@@ -355,3 +355,31 @@ struct LocalSessionFilesTests {
     }
 
 }
+
+extension LocalSessionFilesTests {
+    @Test func activityStorageWaitsForLoginAndRemovalCanRetryKeychainCleanup() throws {
+        let fixture = try HarnessFilesFixture(.codex)
+        let id = UUID()
+        var commits = 0
+        func install() throws {
+            _ = try fixture.files.configure(bundle: fixture.bundle(id), appURL: fixture.source.appURL, home: fixture.root,
+                profile: fixture.profile, sessionID: UUID(), executable: fixture.executable,
+                loginShell: URL(fileURLWithPath: "/bin/zsh"), now: fixture.source.now, commitCredential: { commits += 1 })
+        }
+        fixture.failLogin = true
+        #expect(throws: LocalSessionError.unsafeFiles) { try install() }
+        #expect(commits == 0)
+        fixture.failLogin = false
+        try install()
+        #expect(commits == 1)
+        let url = fixture.source.appURL
+        #expect(throws: LocalSessionError.unsafeFiles) {
+            try fixture.files.remove(id.uuidString, harness: .codex, probe: fixture.probe, appURL: url,
+                                     afterRevocation: { throw LocalSessionError.unsafeFiles })
+        }
+        #expect(try fixture.files.revocationRecorded(id.uuidString, harness: .codex, probe: fixture.probe, appURL: url))
+        #expect(try fixture.files.connections(.codex, probe: fixture.probe, appURL: url).count == 1)
+        try fixture.files.remove(id.uuidString, harness: .codex, probe: fixture.probe, appURL: url, afterRevocation: {})
+        #expect(try fixture.files.connections(.codex, probe: fixture.probe, appURL: url).isEmpty)
+    }
+}

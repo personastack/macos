@@ -12,7 +12,9 @@ public struct HarnessHookTurn: Codable, Equatable, Sendable {
 /// A file lock serializes reports from hooks and their heartbeat for one connection/session.
 public final class HarnessHookState: @unchecked Sendable {
     private let root: URL
-    public init(root: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/PersonaStack/HarnessActivity")) { self.root = root }
+    public init(root: URL = DesktopBuild.current.supportDirectory.appendingPathComponent("HarnessActivity")) {
+        self.root = root
+    }
     public func lock(connectionID: String, sessionID: String) throws -> HarnessHookLockedSession {
         guard UUID(uuidString: connectionID) != nil, HarnessHookInput.safeID(sessionID) else { throw LocalSessionError.invalidRequest }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

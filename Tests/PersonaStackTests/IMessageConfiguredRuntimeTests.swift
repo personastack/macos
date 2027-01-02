@@ -89,8 +89,10 @@ private actor ConfiguredRuntimeProvider: IMessageSetupProviding {
         switch input {
         case .status: return .status(.init(state: .connected))
         case .receivePage(let request):
-            return .receivePage(.init(sourceGeneration: scope.sourceGeneration, sourceHighWater: try IMessageRowID(1000), messages: [],
-                nextRowID: try IMessageRowID(request.after.value + 1), hasMore: true, stopReason: .scanLimit))
+            let next = try IMessageRowID(request.after.value + 1)
+            let message = configuredFixtureMessage(conversationID: request.conversationID)
+            return .receivePage(.init(sourceGeneration: scope.sourceGeneration, sourceHighWater: try IMessageRowID(1000),
+                messages: [.init(rowID: next, message: message)], nextRowID: next, hasMore: true, stopReason: .scanLimit))
         case .sendMessage(let request):
             if sendFails { throw IMessageSetupProviderError.busy }
             return .sendMessage(.init(conversationID: request.conversationID, clientRequestID: request.clientRequestID, messageID: "confirmed-guid",
@@ -126,13 +128,14 @@ private struct ConfiguredRuntimeFixture {
     let connectionID = UUID()
     let scope: IMessageGatewayConfigScope
     let snapshot: IMessageGatewaySnapshot
-    init(providerGate: ConfiguredRuntimeGate? = nil, authorityGate: ConfiguredRuntimeGate? = nil, denied: Bool = false, sendFails: Bool = false) throws {
+    init(providerGate: ConfiguredRuntimeGate? = nil, authorityGate: ConfiguredRuntimeGate? = nil,
+         denied: Bool = false, sendFails: Bool = false, installationID: String = "mac", conversationID: String = "chat") throws {
         let clock = ConfiguredRuntimeClock(); self.clock = clock
-        let scope = try configuredFixtureScope(); self.scope = scope
-        snapshot = .init(installationID: "mac", revision: 3, configs: [scope])
+        let scope = try configuredFixtureScope(conversationID: conversationID); self.scope = scope
+        snapshot = .init(installationID: installationID, revision: 3, configs: [scope])
         let authority = ConfiguredRuntimeAuthority(snapshot: snapshot, gate: authorityGate, denied: denied); self.authority = authority
         let provider = ConfiguredRuntimeProvider(gate: providerGate, sendFails: sendFails); self.provider = provider
-        runtime = IMessageRuntime(installationID: "mac", provider: provider, referenceDigest: { _ in "unused" }, textDigest: { text in text == "hello" ? String(repeating: "a", count: 64) : "" },
+        runtime = IMessageRuntime(installationID: installationID, provider: provider, referenceDigest: { _ in "unused" }, textDigest: { text in text == "hello" ? String(repeating: "a", count: 64) : "" },
             authorizeConfigured: { command, connectionID, deadline in try await authority.authorize(command, connectionID: connectionID, deadline: deadline) }, now: { clock.now() })
     }
     func activate() async {
@@ -146,7 +149,7 @@ private struct ConfiguredRuntimeFixture {
         let send: Bool
         if case .sendMessage = input { send = true } else { send = false }
         return .init(requestID: id, authorizationID: "grant-\(id)", deadlineAt: ISO8601DateFormatter().string(from: clock.now().addingTimeInterval(send ? 45 : 10)),
-            target: .init(installationID: "mac", workspaceID: "workspace", snapshotRevision: revision, configID: "config", configVersion: version, accountGeneration: "account", sourceGeneration: "source"),
+            target: .init(installationID: snapshot.installationID, workspaceID: "workspace", snapshotRevision: revision, configID: "config", configVersion: version, accountGeneration: "account", sourceGeneration: "source"),
             caller: human ? .init(humanAction: .init(userID: "human", action: send ? .testSend : .check,
                 conversationID: send ? "chat" : nil, textSHA256: send ? String(repeating: "a", count: 64) : nil)) : caller, input: .configured(input), sendAttemptID: send ? "attempt-\(id)" : nil)
     }
@@ -155,8 +158,41 @@ private struct ConfiguredRuntimeFixture {
         return await runtime.admit(command, connectionID: connectionID) { await replies.put($0, id: command.requestID) }
     }
     func send(_ id: String) -> IMessageGatewayCommand {
-        command(id, input: .sendMessage(.init(integrationID: "config", conversationID: "chat", clientRequestID: "key-\(id)", text: "hello")))
+        command(id, input: .sendMessage(.init(integrationID: "config", conversationID: scope.conversationIDs[0], clientRequestID: "key-\(id)", text: "hello")))
     }
+}
+
+@Test(arguments: ["chat", "other"])
+func iMessageParallelInstallationsCanShareAChatWithoutSharingAuthorityOrPause(devChat: String) async throws {
+    let live = try ConfiguredRuntimeFixture(installationID: "live")
+    let dev = try ConfiguredRuntimeFixture(installationID: "dev", conversationID: devChat)
+    await live.activate()
+    await dev.activate()
+    #expect(await dev.enqueue(live.send("foreign"))?.code == .scopeDenied)
+    #expect(await dev.authority.commands.isEmpty)
+    for relay in [live, dev] {
+        let read = IMessageGatewayConfiguredInput.receivePage(.init(conversationID: relay.scope.conversationIDs[0], after: try IMessageRowID(0)))
+        try #require(await relay.enqueue(relay.command("read", input: read, stream: true)) == nil)
+        try #require(await relay.enqueue(relay.send("same-id")) == nil)
+    }
+    for relay in [live, dev] {
+        guard case .result(.configured(.receivePage(let page))) = await relay.replies.get("read"),
+              case .result(.configured(.sendMessage)) = await relay.replies.get("same-id") else {
+            Issue.record("An independently approved relay could not complete its own read and send")
+            continue
+        }
+        #expect(page.messages.map(\.message.conversationID) == relay.scope.conversationIDs)
+        #expect(await relay.provider.calls == ["imessage_receive_page", "imessage_send_message"])
+    }
+    await dev.runtime.setConfiguredPolicy(enabled: false)
+    #expect(await dev.enqueue(dev.send("paused"))?.code == .scopeDenied)
+    await dev.runtime.drain()
+    try #require(await live.enqueue(live.send("after-dev-quit")) == nil)
+    guard case .result(.configured(.sendMessage)) = await live.replies.get("after-dev-quit") else {
+        Issue.record("Dev shutdown interrupted the live relay")
+        return
+    }
+    await live.runtime.drain()
 }
 
 @Test func iMessageConfiguredRuntimeDeniesBeforeProviderWhenFinalAuthorityRejects() async throws {

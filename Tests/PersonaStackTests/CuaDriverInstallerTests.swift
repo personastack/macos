@@ -284,17 +284,55 @@ struct CuaDriverInstallerTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).allSatisfy { !$0.hasPrefix(".cua-install-") })
     }
 
+    @Test func onlyExplicitUpdateReplacesTheSignedPreviousPinAndKeepsBackup() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = root.appendingPathComponent("CuaDriver.app", isDirectory: true)
+        let next = root.appendingPathComponent("next.app", isDirectory: true)
+        let executable = try makeFakeApplication(at: previous, version: CuaDriverCompatibility.previousVersion)
+        try Data("previous pin".utf8).write(to: executable)
+        _ = try makeFakeApplication(at: next)
+        let runner = FixedCuaProcessRunner()
+        let installer = CuaDriverInstaller(supportDirectory: root, processRunner: runner, externalApplicationURLs: [previous])
+        await #expect(throws: CuaDriverInstallError.updateAvailable) { try await installer.discoverExisting() }
+        await #expect(throws: CuaDriverInstallError.updateAvailable) { try await installer.install() }
+        #expect(runner.driverInvocationPaths.isEmpty)
+        #expect(try String(contentsOf: executable, encoding: .utf8) == "previous pin")
+        let placed = try await installer.placeValidatedApplication(next, at: previous, updating: true)
+        #expect(placed.version == CuaDriverCompatibility.version)
+        #expect(try String(contentsOf: executable, encoding: .utf8) == "untouched external executable")
+        let entries = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let backup = try #require(entries.first { $0.pathExtension == "backup" })
+        #expect(try String(contentsOf: backup.appendingPathComponent("Contents/MacOS/cua-driver"), encoding: .utf8) == "previous pin")
+    }
+
+    @Test func explicitUpdateRejectsAnUnreviewedReplacementDuringDownload() async throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("CuaDriver.app", isDirectory: true)
+        let next = root.appendingPathComponent("next.app", isDirectory: true)
+        let executable = try makeFakeApplication(at: app, version: CuaDriverCompatibility.previousVersion)
+        _ = try makeFakeApplication(at: next)
+        let runner = FixedCuaProcessRunner(mismatchedChecksumPaths: [executable.path])
+        let installer = CuaDriverInstaller(supportDirectory: root, processRunner: runner, externalApplicationURLs: [app])
+        await #expect(throws: CuaDriverInstallError.checksumMismatch) {
+            try await installer.placeValidatedApplication(next, at: app, updating: true)
+        }
+        #expect(FileManager.default.fileExists(atPath: next.path))
+        #expect(runner.driverInvocationPaths.isEmpty)
+    }
+
     private func temporaryDirectory() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("cua-installer-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
 
-    private func makeFakeApplication(at application: URL) throws -> URL {
+    private func makeFakeApplication(at application: URL, version: String = CuaDriverCompatibility.version) throws -> URL {
         let executable = application.appendingPathComponent("Contents/MacOS/cua-driver")
         try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
         let info = try PropertyListSerialization.data(
-            fromPropertyList: ["CFBundleIdentifier": CuaDriverCompatibility.bundleIdentifier], format: .xml, options: 0
+            fromPropertyList: ["CFBundleIdentifier": CuaDriverCompatibility.bundleIdentifier, "CFBundleShortVersionString": version], format: .xml, options: 0
         )
         try info.write(to: application.appendingPathComponent("Contents/Info.plist"))
         try Data("untouched external executable".utf8).write(to: executable)
@@ -341,7 +379,11 @@ private final class FixedCuaProcessRunner: CuaProcessRunning, @unchecked Sendabl
             )
         }
         if arguments.first == "-a" {
-            let hash = mismatchedChecksumPaths.contains(arguments.last ?? "") ? "unreviewed" : CuaDriverCompatibility.executableSHA256
+            let path = arguments.last ?? ""
+            var hash = mismatchedChecksumPaths.contains(path) ? "unreviewed" : CuaDriverCompatibility.executableSHA256
+            if (try? String(contentsOfFile: path, encoding: .utf8)) == "previous pin" {
+                hash = CuaDriverCompatibility.previousExecutableSHA256
+            }
             return CuaProcessResult(status: 0, stdout: Data("\(hash)  reviewed-executable".utf8), stderr: Data())
         }
         if arguments == ["manifest", "--pretty"] {

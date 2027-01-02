@@ -4,14 +4,43 @@ import os
 import PersonaStackCore
 import ServiceManagement
 
+struct RelayRetryWindow {
+    private var failures = 0
+    private var nextAttempt: ContinuousClock.Instant?
+    private var serverDeadline: ContinuousClock.Instant?
+    private var suspended = false
+
+    func allows(_ now: ContinuousClock.Instant = .now) -> Bool {
+        !suspended && (nextAttempt.map { now >= $0 } ?? true)
+    }
+
+    mutating func wake() {
+        nextAttempt = serverDeadline
+    }
+
+    @discardableResult
+    mutating func fail(_ error: Error, now: ContinuousClock.Instant = .now) -> Bool {
+        let http = error as? RelayHTTPFailure
+        if let status = http?.status, [400, 401, 403, 404, 410, 426].contains(status) { suspended = true }
+        if let gateway = error as? DesktopControlGatewayConnectionError, gateway == .upgradeRequired || gateway == .invalidURL { suspended = true }
+        failures = min(6, failures + 1)
+        let base = min(120, 5 << (failures - 1))
+        serverDeadline = http?.retryAfter.map { now.advanced(by: .seconds($0)) }
+        let delay = Duration.seconds(base) + .milliseconds(Int.random(in: 0...(base * 250)))
+        nextAttempt = max(now.advanced(by: delay), serverDeadline ?? now)
+        return failures == 1
+    }
+}
+
 protocol DesktopControlDriverInstalling: Sendable {
     func discoverExisting() async throws -> CuaDriverInstallation?
     func install() async throws -> CuaDriverInstallation
-    func install(progress: CuaInstallProgress) async throws -> CuaDriverInstallation
+    func install(updating: Bool, progress: CuaInstallProgress) async throws -> CuaDriverInstallation
 }
 
 extension DesktopControlDriverInstalling {
-    func install(progress: CuaInstallProgress) async throws -> CuaDriverInstallation {
+    func install(updating: Bool, progress: CuaInstallProgress) async throws -> CuaDriverInstallation {
+        guard !updating else { throw CuaDriverInstallError.incompatibleRuntime }
         let installation = try await install()
         await progress(.installed)
         return installation
@@ -99,6 +128,8 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
     private var connectionRecoveryRequested = false
     var onIMessageConnectionRecovery: (() -> Void)?
     private var reconnectLoopID = UUID()
+    private var authorityRetry = RelayRetryWindow()
+    private var gatewayRetry = RelayRetryWindow()
     private var activeInstallation: DesktopControlInstallation?
     private var credentialAuthorizationInProgress = false
     private var executor = DesktopControlCommandExecutor()
@@ -201,6 +232,10 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
     }
 
     var hasActiveInstallation: Bool { activeInstallation != nil }
+    // iMessage may keep the shared installation active without a Desktop Control connection.
+    var needsDesktopControlSetup: Bool {
+        !hasActiveInstallation || (relayAuthorityReadSucceeded && relayConfigurationState?.hasActiveConfig == false)
+    }
     var hasPendingIMessageCleanup: Bool { iMessageSession != nil || iMessageCleanupTask != nil }
     var hasPendingEnvironmentSwitch: Bool { environmentSwitchPending }
     var isDisconnecting: Bool { disconnecting }
@@ -212,14 +247,14 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
     }
     var cuaSetupBlockReason: String? {
         if disconnecting { return "PersonaStack is disconnecting this Mac. Wait for it to finish, then check again." }
-        if environmentSwitchPending { return "The server change needs attention. Complete it in Settings → Servers, then check CUA again." }
-        if executorCleanupFailed { return "Remote control cleanup needs attention. Retry Stop PersonaStack Control before setting up CUA." }
+        if environmentSwitchPending { return "The server change needs attention. Complete it in \(DesktopBuild.serverSettingsPath), then check CUA again." }
+        if executorCleanupFailed { return "Desktop Control cleanup needs attention. Retry Stop Desktop Control before setting up CUA." }
         if executorCleanupInProgress { return "PersonaStack is stopping remote control. Wait for it to finish, then check again." }
         if repairInProgress || executor.nativeVerificationInProgress {
             return "Another CUA check or setup is running. Finish it or cancel it, then check again."
         }
         if !executor.permissionSetupAvailable {
-            return "Remote control is active or stopping. Use Stop PersonaStack Control before setting up CUA."
+            return "Desktop Control is active or stopping. Use Stop Desktop Control before setting up CUA."
         }
         return nil
     }
@@ -289,6 +324,7 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
                 return .unavailable(installed: installed, message: blocked.message)
             }
             recordCuaFailure(error)
+            if (error as? CuaDriverInstallError) == .updateAvailable { return .updateAvailable }
             if (error as? CuaMCPProxyError) == .permissionsRequired, let snapshot = cuaPermissions {
                 return .permissions(snapshot)
             }
@@ -309,17 +345,25 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
     }
 
     /// Explicit local setup owns installation and launch. Passive relay paths never call this.
-    func installCuaForSetup(progress: CuaInstallProgress = { _ in }) async throws {
+    func installCuaForSetup(updating: Bool = false, progress: CuaInstallProgress = { _ in }) async throws {
         try requireCuaSetupAvailable()
         let setupExecutor = executor
         let exclusion = try await setupExecutor.beginNativeVerification()
         defer { setupExecutor.endNativeVerification(exclusion) }
         try Task.checkCancellation()
         let generation = lifecycleGeneration
-        let installation = try await installer.install(progress: progress)
+        // Only installation and service setup mutate the shared driver. Each
+        // app can use its own named CUA sessions without taking this lock.
+        guard let setupLock = DesktopMutationLock(destination: CuaDriverInstaller.applicationDestination) else {
+            throw CuaSetupBlockedError(message: "CUA setup is busy or unavailable. Check again after setup finishes.")
+        }
+        defer { withExtendedLifetime(setupLock) {} }
+        let installation = try await installer.install(updating: updating, progress: progress)
         try requireCurrentLifecycle(generation)
         try Task.checkCancellation()
         try setupExecutor.requireNativeVerification(exclusion)
+        // Updating the shared app never starts or restarts its independent service.
+        if updating { return }
         await progress(.starting)
         try requireCurrentLifecycle(generation)
         try Task.checkCancellation()
@@ -438,6 +482,8 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
         guard !credentialAuthorizationInProgress, !disconnecting, !environmentSwitchPending,
               pauseCleanupGeneration == nil, !executorCleanupInProgress else { throw CancellationError() }
         lifecycleGeneration = UUID()
+        authorityRetry = RelayRetryWindow()
+        gatewayRetry = RelayRetryWindow()
         return lifecycleGeneration
     }
 
@@ -521,13 +567,17 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
     }
 
     func resume(generation: UUID) async throws {
+        try await resume(generation: generation, onIdle: nil)
+    }
+
+    func resume(generation: UUID, onIdle: (@MainActor () -> Void)?) async throws {
         try requireCurrentLifecycle(generation)
         guard !disconnecting, !environmentSwitchPending else { throw CancellationError() }
         desktopControlSetupGeneration = nil
         guard let installation = try await savedInstallationForStartup(generation: generation) else {
             throw DesktopControlEnrollmentError.installationMissing
         }
-        if await stopIfNoActiveConfiguration(installation: installation, generation: generation) { return }
+        if await stopIfNoActiveConfiguration(installation: installation, generation: generation, onIdle: onIdle) { return }
         try requireCurrentLifecycle(generation)
         guard !disconnecting else { return }
         paused = false
@@ -1139,6 +1189,8 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
         activeInstallation = installation
         let loopID = UUID()
         reconnectLoopID = loopID
+        authorityRetry = RelayRetryWindow()
+        gatewayRetry = RelayRetryWindow()
         reconnectTask = Task { @MainActor [weak self] in
             defer {
                 if let self, self.reconnectLoopID == loopID {
@@ -1176,6 +1228,15 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
         guard !Task.isCancelled, reconnectLoopID == loopID, !disconnecting else { return false }
         guard admissionAttempt == gatewayAttemptID, iMessageApplicationAdmission(configuration) else { return true }
         let generation = lifecycleGeneration
+        guard authorityRetry.allows() else { return true }
+        if !connected && !gatewayRetry.allows() {
+            // Expired temporary setup still needs local cleanup during an outage.
+            if !relayConnectionIntended && relayAuthorityReadSucceeded {
+                try? await stopIdleRelay(expectedLifecycle: generation)
+                return false
+            }
+            return true
+        }
         do {
             _ = try await refreshRelayConfiguration(installation: installation, generation: generation)
             guard !Task.isCancelled, reconnectLoopID == loopID, !disconnecting else { return false }
@@ -1189,20 +1250,31 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
                 await stopInactiveDesktopControl(generation: generation)
             }
         } catch {
-            // Authority failure preserves the shared socket and retries. It cannot start CUA.
-            _ = temporaryRelayConnectionIntended
+            // Keep an established socket but never reconnect using stale registration.
+            guard reconnectLoopID == loopID, !Task.isCancelled else { return false }
+            guard generation == lifecycleGeneration, admissionAttempt == gatewayAttemptID else { return true }
+            if !(error is CancellationError) { authorityRetry.fail(error) }
+            return true
         }
         guard admissionAttempt == gatewayAttemptID, iMessageApplicationAdmission(configuration) else { return true }
-        if connected { return true }
+        if connected {
+            if let since = lastSuccessfulConnection, Date().timeIntervalSince(since) >= 30 {
+                gatewayRetry = RelayRetryWindow()
+            }
+            return true
+        }
+        guard gatewayRetry.allows() else { return true }
         guard !Task.isCancelled, reconnectLoopID == loopID, !disconnecting else { return false }
         guard generation == lifecycleGeneration else { return true }
         do {
             try await establishConnection(installation, generation: generation)
         } catch {
             guard generation == lifecycleGeneration else { return true }
+            guard reconnectLoopID == loopID, !Task.isCancelled, !(error is CancellationError) else { return true }
+            if Self.readiness(for: error) == "upgrade_required" { readiness = "upgrade_required" }
+            guard gatewayRetry.fail(error) else { return true }
             let failure = error as NSError
             logger.error("gateway reconnect failed: \(failure.domain, privacy: .public) code \(failure.code, privacy: .public)")
-            if Self.readiness(for: error) == "upgrade_required" { readiness = "upgrade_required" }
         }
         return true
     }
@@ -1298,6 +1370,9 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
         guard gatewayAttemptID == disconnectAttempt, lifecycleGeneration == generation else { return }
         if executorCleanupFailed { readiness = "cua_unavailable" }
         if error == .upgradeRequired { readiness = "upgrade_required" }
+        if error == .upgradeRequired || (lastSuccessfulConnection.map { Date().timeIntervalSince($0) < 30 } ?? false) {
+            gatewayRetry.fail(error ?? DesktopControlGatewayConnectionError.socketUnavailable)
+        }
         requestConnectionRecovery()
     }
 
@@ -1364,12 +1439,17 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
         }
     }
 
-    private func stopIfNoActiveConfiguration(installation: DesktopControlInstallation, generation: UUID) async -> Bool {
+    private func stopIfNoActiveConfiguration(installation: DesktopControlInstallation, generation: UUID,
+                                             onIdle: (@MainActor () -> Void)? = nil) async -> Bool {
         do {
             let state = try await refreshRelayConfiguration(installation: installation, generation: generation)
             guard generation == lifecycleGeneration else { return false }
             if !hasActiveRelayCapability(state) && !temporaryRelayConnectionIntended {
-                try? await stopIdleRelay(expectedLifecycle: generation)
+                // Successful idle cleanup retires the caller's generation. Notify only
+                // the explicit menu action, never startup or an interrupted cleanup.
+                if (try? await stopIdleRelay(expectedLifecycle: generation)) != nil {
+                    onIdle?()
+                }
                 return true
             }
         } catch {
@@ -1468,6 +1548,7 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
               activeInstallation == installation else { throw CancellationError() }
         relayConfigurationState = state
         relayAuthorityReadSucceeded = true
+        authorityRetry = RelayRetryWindow()
         onIMessageConnectionRecovery?()
         if relayStateReader != nil {
             // Read-only native UX receipt. It grants no execution or recovery
@@ -1764,7 +1845,11 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
             await reconcileIMessageExecutionAvailability()
             guard generation == sessionAvailabilityGeneration, sessionLock.isAwakeAndActive,
                   !disconnecting, !environmentSwitchPending else { return }
-            if requestRecovery { requestConnectionRecovery() }
+            if requestRecovery {
+                authorityRetry.wake()
+                gatewayRetry.wake()
+                requestConnectionRecovery()
+            }
         }
     }
 
@@ -1849,6 +1934,8 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
                                 message: "The command expired before execution. No new action was started.")
         }
         sessionLock.reconcile()
+        let generation = lifecycleGeneration
+        let originalExecutor = executor
         let isStatus = frame.operation == "desktop_control_status"
         let cleanup = ["desktop_control_release", "desktop_control_revoke_config", "desktop_control_revoke_binding"].contains(frame.operation ?? "")
         if !isStatus && !cleanup {
@@ -1864,12 +1951,14 @@ final class DesktopControlRuntime: DesktopControlSetupRuntime {
                 return Self.failure(for: frame, code: readiness,
                                     message: cuaCheckFailure ?? "CUA needs attention. Open Set Up CUA on this Mac.")
             }
-            guard Self.acceptsCommand(connectionID: connectionID, currentConnectionID: gatewayConnectionID,
+            // Readiness can suspend through Stop and Resume on the same socket.
+            guard generation == lifecycleGeneration, originalExecutor === executor,
+                  !executorCleanupInProgress, !executorCleanupFailed, controlSessionIsUsable,
+                  Self.acceptsCommand(connectionID: connectionID, currentConnectionID: gatewayConnectionID,
                                       disconnecting: disconnecting || environmentSwitchPending), !paused else {
                 return Self.failure(for: frame, code: "desktop_connection_stale")
             }
         }
-        let generation = lifecycleGeneration
         let response = await executor.handle(frame, proxy: proxy, onChunk: onChunk)
         if !isStatus, executor.needsSessionCleanup {
             readiness = "cua_unavailable"

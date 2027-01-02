@@ -8,6 +8,11 @@ private func hookSignalArrived(_ semaphore: DispatchSemaphore, timeout: TimeInte
 }
 
 struct HarnessHookStateTests {
+    @Test func hookCredentialsStayInTheOwningBuild() {
+        #expect(HarnessActivityKeychain(build: .production).service == "ai.personastack.desktop.harness-activity")
+        #expect(HarnessActivityKeychain(build: .dev).service == "ai.personastack.desktop.dev.harness-activity")
+    }
+
     @Test func unavailableHookInputThrowsWithoutTerminatingTheHelper() throws {
         let pipe = Pipe()
         let reader = pipe.fileHandleForReading

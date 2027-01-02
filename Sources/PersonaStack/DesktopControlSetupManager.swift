@@ -262,6 +262,7 @@ final class DesktopControlSetupManager: NSObject, WKScriptMessageHandlerWithRepl
     private var activePrepare: UUID?
     private var completionDeadline: Task<Void, Never>?
     private let automaticRequestTimeout: Duration
+    private let hostedCompletionTimeout: Duration
 
     init(
         runtime: any DesktopControlSetupRuntime = DesktopControlRuntime.shared,
@@ -270,7 +271,8 @@ final class DesktopControlSetupManager: NSObject, WKScriptMessageHandlerWithRepl
         preferences: UserDefaults = .standard,
         configurationProvider: @escaping () throws -> DesktopEnvironmentConfiguration = { try LaunchConfiguration.selectedEnvironment() },
         permissionPresenter: (any DesktopControlPermissionPresenting)? = nil,
-        automaticRequestTimeout: Duration = .seconds(60)
+        automaticRequestTimeout: Duration = .seconds(60),
+        hostedCompletionTimeout: Duration? = nil
     ) {
         self.runtime = runtime
         self.enrollment = enrollment
@@ -279,6 +281,7 @@ final class DesktopControlSetupManager: NSObject, WKScriptMessageHandlerWithRepl
         self.configurationProvider = configurationProvider
         self.cachedPermissionPresenter = permissionPresenter
         self.automaticRequestTimeout = automaticRequestTimeout
+        self.hostedCompletionTimeout = hostedCompletionTimeout ?? automaticRequestTimeout
         super.init()
     }
 
@@ -633,7 +636,7 @@ final class DesktopControlSetupManager: NSObject, WKScriptMessageHandlerWithRepl
     private func startCompletionDeadline(for page: Page, request: UUID) {
         completionDeadline?.cancel()
         completionDeadline = Task { @MainActor [weak self, weak page] in
-            guard let duration = self?.automaticRequestTimeout else { return }
+            guard let duration = self?.hostedCompletionTimeout else { return }
             do { try await Task.sleep(for: duration) } catch { return }
             guard let self, let page, self.permissionRequest == request,
                   self.permissionPage === page else { return }

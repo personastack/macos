@@ -50,6 +50,7 @@ enum CLIConnection: Hashable, Sendable {
         switch self {
         case .plugin(let harness):
             let targets = LocalSessionProbe.profiles(harness, current: try LocalSessionProbe.inspect(harness))
+            guard !targets.isEmpty else { throw LocalSessionError.unsafeFiles }
             let files = LocalSessionFiles()
             var records: [LocalSessionFiles.Connection] = []
             for target in targets {

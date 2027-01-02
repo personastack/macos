@@ -9,6 +9,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # outside termination scheduling, so the probe never enrolls or opens content.
 STUBS = r'''
 import AppKit
+enum DesktopBuild { static let isDev = false }
 @MainActor final class LocalRunManager {
     static let shared = LocalRunManager()
     var hasActiveSessions = false
@@ -51,7 +52,7 @@ struct LaunchConfiguration {
 @MainActor final class DesktopNotificationCoordinator {
     static let shared = DesktopNotificationCoordinator()
     func install() {}
-    func installConcernNavigation(_ action: @escaping @MainActor (URL) -> Void) {}
+    func installNotificationNavigation(_ action: @escaping @MainActor (URL) -> Void) {}
 }
 @MainActor final class ChatWindowManager {
     static let shared = ChatWindowManager()

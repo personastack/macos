@@ -21,7 +21,7 @@ private actor CuaSessionExitFixture: CuaToolCalling {
     func sessionOwnerHasExited() -> Bool { exited }
     func callTool(name: String, argumentsJSON: Data, timeout: Int32) async throws -> Data {
         if name == "end_session" { endCalls += 1; throw CuaMCPProxyError.notStarted }
-        #expect(name == "get_cursor_position")
+        #expect(name == "active_context")
         return Data(#"{"jsonrpc":"2.0","id":1,"result":{"content":[]}}"#.utf8)
     }
 }
@@ -208,7 +208,7 @@ struct DesktopControlCommandExecutorTests {
     }
 
     @Test(arguments: ["desktop_control_file"])
-    func nativeOperationsAreRejectedWithoutSideEffects(operation: String) async throws {
+    func malformedFileOperationsAreRejectedWithoutSideEffects(operation: String) async throws {
         let executor = DesktopControlCommandExecutor()
         let owner = target(persona: "persona-1")
         let acquired = await executor.handle(command("desktop_control_acquire", owner, requestID: "acquire"), proxy: nil)
@@ -238,7 +238,7 @@ struct DesktopControlCommandExecutorTests {
             request = json.loads(line)
             method = request.get("method")
             if method == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
             elif method == "tools/call":
                 name = request["params"]["name"]
                 with open("\#(calls.path)", "a") as out:
@@ -294,7 +294,7 @@ struct DesktopControlCommandExecutorTests {
             Issue.record("Missing daemon-owner lease"); return
         }
         let observed = await executor.handle(command("desktop_control_cua", owner, requestID: "observe",
-            arguments: .object(["control_token": .string(token), "tool": .string("get_cursor_position"), "arguments": .object([:])])), proxy: proxy)
+            arguments: .object(["control_token": .string(token), "tool": .string("active_context"), "arguments": .object([:])])), proxy: proxy)
         #expect(observed.type == "result")
         await proxy.setExited(exited)
         #expect(await executor.close() == exited)

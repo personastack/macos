@@ -116,7 +116,7 @@ public protocol DesktopShellControlling: Sendable {
     func diagnostics() async -> DesktopShellDiagnostics
     func retainedExecutionIDs() async -> Set<UUID>
     func start(command: String, workingDirectory: String, timeout: TimeInterval, terminalMode: DesktopTerminalMode,
-               rows: UInt16, columns: UInt16) async throws -> DesktopProcessRead
+               rows: UInt16, columns: UInt16, waitMilliseconds: Int) async throws -> DesktopProcessRead
     func read(id: UUID, after cursor: UInt64, wait: Duration) async throws -> DesktopProcessRead
     func write(id: UUID, input: DesktopProcessInput) async throws
     func status(id: UUID) async throws -> DesktopProcessRead
@@ -185,8 +185,10 @@ public actor DesktopShellExecutor: DesktopShellControlling {
     }
 
     public func start(command: String, workingDirectory: String, timeout: TimeInterval = 300,
-                      terminalMode: DesktopTerminalMode = .pipe, rows: UInt16 = 24, columns: UInt16 = 80) async throws -> DesktopProcessRead {
+                      terminalMode: DesktopTerminalMode = .pipe, rows: UInt16 = 24, columns: UInt16 = 80,
+                      waitMilliseconds: Int = 0) async throws -> DesktopProcessRead {
         try DesktopControlExecution.check()
+        guard (0...10_000).contains(waitMilliseconds) else { throw DesktopShellError.invalidInput }
         try Self.validateStart(command: command, workingDirectory: workingDirectory, timeout: timeout, rows: rows, columns: columns)
         pruneCompletedSessions()
         guard sessions.values.filter({ $0.state == .running || $0.outputReaders > 0 }).count < Self.maximumProcesses else {
@@ -210,11 +212,29 @@ public actor DesktopShellExecutor: DesktopShellControlling {
         }
         Self.wait(child.pid, on: self, id: id)
         do {
+            try await waitForShortCommand(id, milliseconds: waitMilliseconds)
             return try await read(id: id, after: 0, wait: .zero)
         } catch {
             // The caller has not received the execution ID yet and cannot clean it up.
             await cancelAfterFailure(id: id)
             throw error
+        }
+    }
+
+    // Keep the delivery cursor at zero while the process settles. A full page
+    // or interactive prompt should return a live handle without blocking input.
+    private func waitForShortCommand(_ id: UUID, milliseconds: Int) async throws {
+        guard milliseconds > 0 else { return }
+        let stop = ContinuousClock.now + .milliseconds(milliseconds)
+        while let session = sessions[id], !session.isSettled, session.requestedTerminalState == nil,
+              session.output.bufferedBytes < Self.maximumReadBytes,
+              session.output.chunks.count < Self.maximumReadChunks {
+            if session.terminalMode == .pty && session.output.bufferedBytes > 0 { return }
+            try DesktopControlExecution.check()
+            let remaining = ContinuousClock.now.duration(to: stop)
+            // Leave room for encoding and delivery before the RPC expires.
+            guard remaining > .zero, (DesktopControlExecution.deadline?.timeIntervalSinceNow ?? 1) > 0.25 else { return }
+            try await Task.sleep(for: min(remaining, .milliseconds(25)))
         }
     }
 

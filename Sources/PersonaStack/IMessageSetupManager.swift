@@ -21,6 +21,7 @@ final class IMessageSetupManager: NSObject, ObservableObject, WKScriptMessageHan
     var lifetimeAdmitsOperations: () -> Bool = { true }
 
     struct Review: Equatable {
+        let appOrigin: String
         let workspaceName: String
         let macName: String
         let accountLabel: String
@@ -710,7 +711,8 @@ final class IMessageSetupManager: NSObject, ObservableObject, WKScriptMessageHan
         try await requireCurrent(page, view: view, generation: generation)
         let label = try await dependencies.accountLabel(session, selection.account)
         try await requireCurrent(page, view: view, generation: generation)
-        let review = Review(workspaceName: display.workspaceName, macName: dependencies.macName(), accountLabel: label,
+        let review = Review(appOrigin: page.configuration.appOrigin, workspaceName: display.workspaceName,
+            macName: dependencies.macName(), accountLabel: label,
             conversations: selection.conversations, readEnabled: page.savedConfig?.config.readEnabled ?? true,
             sendEnabled: page.savedConfig?.config.sendEnabled ?? true, capabilitiesEditable: page.savedAction != .resumeFromNow)
         let decision: ReviewDecision?
@@ -1028,7 +1030,7 @@ final class IMessageSetupManager: NSObject, ObservableObject, WKScriptMessageHan
         let alert = NSAlert()
         alert.messageText = "Connect iMessage?"
         let names = review.conversations.map { $0.metadata.name.isEmpty ? $0.metadata.participants.joined(separator: ", ") : $0.metadata.name }
-        alert.informativeText = "Workspace: \(review.workspaceName)\nMac: \(review.macName)\nMessages account: \(review.accountLabel)\n\nSelected conversations:\n" + names.joined(separator: "\n") +
+        alert.informativeText = "\(DesktopBuild.displayName) · \(review.appOrigin)\nWorkspace: \(review.workspaceName)\nMac: \(review.macName)\nMessages account: \(review.accountLabel)\n\nSelected conversations:\n" + names.joined(separator: "\n") +
             "\n\nSelected messages can go to assigned personas and their AI providers. Sends use this Messages account."
         alert.addButton(withTitle: "Connect iMessage"); alert.addButton(withTitle: "Cancel")
         let choices = IMessageReviewCapabilityControls(readEnabled: review.readEnabled, sendEnabled: review.sendEnabled,
@@ -1041,7 +1043,7 @@ final class IMessageSetupManager: NSObject, ObservableObject, WKScriptMessageHan
     private func presentMetadataConsent(window: NSWindow?, page: Page) async -> Bool {
         let alert = NSAlert()
         alert.messageText = "Choose iMessage conversations?"
-        alert.informativeText = "PersonaStack can read conversation names and participants to show the picker. Message text is not read during this step."
+        alert.informativeText = "\(DesktopBuild.displayName) · \(page.configuration.appOrigin)\n\nPersonaStack can read conversation names and participants to show the picker. Message text is not read during this step."
         alert.addButton(withTitle: "Choose Conversations"); alert.addButton(withTitle: "Cancel")
         return await presentAlert(alert, window: window, page: page)
     }
@@ -1687,7 +1689,7 @@ extension IMessageSetupManager {
                                     window: NSWindow?, page: Page) async -> HumanChoice? {
         if action == .check {
             let alert = NSAlert(); alert.messageText = "Check Messages connection?"
-            alert.informativeText = "Mac: \(config.config.macName)\nMessages account: \(config.config.accountLabel)"
+            alert.informativeText = "\(DesktopBuild.displayName) · \(page.configuration.appOrigin)\nMac: \(config.config.macName)\nMessages account: \(config.config.accountLabel)"
             alert.addButton(withTitle: "Check Connection"); alert.addButton(withTitle: "Cancel")
             return await presentAlert(alert, window: window, page: page) ? .init(conversationID: nil, text: nil) : nil
         }
@@ -1701,6 +1703,7 @@ extension IMessageSetupManager {
         let selected = conversations[controls.picker.indexOfSelectedItem], body = controls.text.string
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, body.utf8.count <= 16384 else { return nil }
         let preview = NSAlert(); preview.messageText = "Send iMessage?"
+        preview.informativeText = "\(DesktopBuild.displayName) · \(page.configuration.appOrigin)"
         preview.accessoryView = IMessageNativeMessageComposer.preview("To: \(selected.label)\n\(selected.participants.joined(separator: ", "))\nMac: \(config.config.macName)\nMessages account: \(config.config.accountLabel)\n\n\(body)")
         preview.addButton(withTitle: "Send iMessage"); preview.addButton(withTitle: "Cancel")
         guard await presentAlert(preview, window: window, page: page) else { return nil }

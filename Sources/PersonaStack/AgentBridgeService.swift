@@ -1,6 +1,5 @@
 import Foundation
 import PersonaStackCore
-import Security
 import ServiceManagement
 
 @MainActor
@@ -14,14 +13,18 @@ protocol AgentBridgeServiceRegistration {
 struct AgentBridgeSystemRegistration: AgentBridgeServiceRegistration {
     private var service: SMAppService { .agent(plistName: AgentBridgeService.plistName) }
     var status: SMAppService.Status { service.status }
-    func register() throws { try service.register() }
-    func unregister() async throws { try await service.unregister() }
+    func register() throws {
+        try service.register()
+    }
+    func unregister() async throws {
+        try await service.unregister()
+    }
 }
 
 @MainActor
 final class AgentBridgeService {
     static let shared = AgentBridgeService()
-    static let plistName = "ai.personastack.desktop.agent-bridge.plist"
+    static let plistName = AgentBridgeIdentity.identifier + ".plist"
     static let disabledKey = "agentBridge.backgroundDisabled"
     static let errorKey = "agentBridge.backgroundError"
     private let registration: any AgentBridgeServiceRegistration
@@ -246,16 +249,9 @@ final class AgentBridgeService {
     }
 
     static func validateHelperIdentity() throws {
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/PersonaStackAgentBridge")
-        var code: SecStaticCode?
-        var requirement: SecRequirement?
-        let expected = "identifier \"ai.personastack.desktop.agent-bridge\" and anchor apple generic and certificate leaf[subject.OU] = \"5T2T8KL852\""
-        guard DesktopLoginItemRegistration.hasValidBundleSignature(),
-              SecStaticCodeCreateWithPath(helper as CFURL, [], &code) == errSecSuccess,
-              SecRequirementCreateWithString(expected as CFString, [], &requirement) == errSecSuccess,
-              let code, let requirement,
-              SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures), requirement) == errSecSuccess else {
+        guard DesktopLoginItemRegistration.hasValidBundleSignature() else {
             throw AgentBridgeFailure.serviceUnavailable
         }
+        try AgentBridgeIdentity.validateBundledHelper()
     }
 }

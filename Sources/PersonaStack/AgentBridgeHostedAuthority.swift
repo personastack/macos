@@ -29,7 +29,7 @@ protocol AgentBridgeHostedTransport: Sendable {
 struct AgentBridgeURLTransport: AgentBridgeHostedTransport {
     private let session = DesktopControlNetworkSession.makeWithoutRedirects()
     func request(_ request: URLRequest) async throws -> (Data, Int) {
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.boundedControlResponse(for: request, limit: AgentBridgeRequest.maximumBytes)
         guard let response = response as? HTTPURLResponse, data.count <= AgentBridgeRequest.maximumBytes else {
             throw AgentBridgeFailure.invalidRequest
         }

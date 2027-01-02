@@ -48,7 +48,7 @@ class MenuBarLayoutTests(unittest.TestCase):
     def test_frequent_actions_precede_submenus_and_quit_is_last(self):
         body = block(self.menu, "var body: some View")
         markers = [
-            'Button("Open PersonaStack")',
+            'Button(DesktopBuild.isDev ? "Open PersonaStack Dev" : "Open PersonaStack")',
             "connectionStatus",
             "Text(loginItemError)",
             "Button(action.title)",
@@ -57,13 +57,13 @@ class MenuBarLayoutTests(unittest.TestCase):
             "IMessageMenu()",
             'Button("Settings…")',
             'Button("Check for Updates…")',
-            'Button("Quit PersonaStack")',
+            'Button(DesktopBuild.isDev ? "Quit PersonaStack Dev" : "Quit PersonaStack")',
         ]
         positions = [body.index(marker) for marker in markers]
         self.assertEqual(positions, sorted(positions))
-        self.assertEqual(body.count("toggleRelay()"), 1)
+        self.assertEqual(body.count("toggleRelay(action)"), 1)
         self.assertIn(".disabled(!action.isEnabled)", body)
-        self.assertIn("NSApp.terminate(nil)", block(body, 'Button("Quit PersonaStack")'))
+        self.assertIn("NSApp.terminate(nil)", block(body, 'Button(DesktopBuild.isDev ? "Quit PersonaStack Dev" : "Quit PersonaStack")'))
         self.assertNotIn('Button(', body[positions[-1] + len(markers[-1]):])
         self.assertNotIn('Text("PersonaStack")', body)
         for title in ["Harnesses", "Skills", "Settings", "Updates"]:
@@ -75,7 +75,7 @@ class MenuBarLayoutTests(unittest.TestCase):
     def test_setup_and_recovery_keep_their_existing_handlers_and_guards(self):
         body = block(self.menu, "var body: some View")
         self.assertIn("show(.desktopControl, openWindow: openWindow)", body)
-        self.assertIn("show(.backgroundAgents, openWindow: openWindow)", self.agents)
+        self.assertIn("show(.externalAgents, openWindow: openWindow)", self.agents)
         self.assertIn("show(.iMessage, openWindow: openWindow)", self.messages)
         controls = block(self.menu, "struct DesktopControlSettingsView")
         self.assertIn("CuaSetupWindow.shared.presentForRepair()",
@@ -140,12 +140,14 @@ class MenuBarLayoutTests(unittest.TestCase):
         self.assertNotIn("desktop-server-settings", self.app)
         self.assertIn('.keyboardShortcut(",", modifiers: .command)', self.settings)
         self.assertIn('.keyboardShortcut("u", modifiers: [.command, .option, .shift])', self.settings)
+        self.assertIn('Menu("Advanced") { serverSettingsButton }', self.settings)
+        self.assertIn('serverSettingsButton.keyboardShortcut', block(self.settings, 'if DesktopSettingsNavigation.shared.isDev'))
         self.assertIn("show(.servers, openWindow: openWindow)", self.settings)
         self.assertIn('accessibilityLabel("Settings sections")', self.settings)
         self.assertIn("ScrollView {", self.settings)
         detail = block(self.settings, "private var detail")
         for section in ("general", "notifications", "desktopControl", "cliConnections",
-                        "backgroundAgents", "skills", "iMessage", "servers", "updates"):
+                        "localPersonas", "externalAgents", "skills", "iMessage", "servers", "updates"):
             self.assertIn(f"case .{section}:", detail)
         for direction in ("upload", "download"):
             self.assertIn(f'path: "/user/desktop/skills", query: ["direction": "{direction}"]', self.settings)

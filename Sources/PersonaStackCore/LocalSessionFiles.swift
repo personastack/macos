@@ -38,6 +38,7 @@ private struct LocalHarnessPluginOwnership: Codable, Equatable {
     let mcpURL: String
     var mcpReady: Bool
     var hookReady: Bool
+    var firstCredentialPending: Bool?
 }
 
 private struct LegacyHarnessPluginOwnership: Codable, Equatable {
@@ -107,16 +108,22 @@ public struct LocalSessionFiles {
         self.manager = manager; self.commandRunner = commandRunner; self.commandOutputReader = commandOutputReader
     }
 
-    /// Read-only preflight runs before the hosted request can issue a credential.
+    /// Explicit setup may initialize the isolated Dev directory before credential issuance.
     public func preflight(_ harnessValue: LocalSessionHarness, probe: LocalSessionHarnessProbe) throws {
         try requireDirectory(probe.home.resolvingSymlinksInPath().standardizedFileURL)
+        if DesktopBuild.isDev {
+            guard probe.profile.lastPathComponent == LocalSessionProbe.devDirectory else { throw LocalSessionError.unsafeFiles }
+            try requireDirectory(probe.profile.deletingLastPathComponent())
+            _ = try directories([LocalSessionProbe.devDirectory], below: probe.profile.deletingLastPathComponent())
+            try requireOwnedDirectory(probe.profile)
+        }
         try requireDirectory(probe.profile.resolvingSymlinksInPath().standardizedFileURL)
     }
 
     /// Writes one private plugin source and installs it through the selected CLI's
     /// plugin manager. It never edits user instruction files or raw CLI config.
     public func configure(bundle: LocalSessionBundle, appURL: URL, home: URL, profile: URL,
-                          sessionID: UUID, executable: URL, loginShell: URL, harnessEnvironment: [String: String] = ProcessInfo.processInfo.environment, now: Date = Date()) throws -> LocalSessionInstalledFiles {
+                          sessionID: UUID, executable: URL, loginShell: URL, harnessEnvironment: [String: String] = ProcessInfo.processInfo.environment, now: Date = Date(), commitCredential: () throws -> Void = {}) throws -> LocalSessionInstalledFiles {
         try bundle.validate(appURL: appURL, now: now)
         guard executable.isFileURL, loginShell.isFileURL,
               FileManager.default.isExecutableFile(atPath: executable.path) else { throw LocalSessionError.missingHarness }
@@ -128,8 +135,10 @@ public struct LocalSessionFiles {
         let connectionKey = bundle.connectionID.lowercased().replacingOccurrences(of: "-", with: "")
         let marketplaceName = "personastack-desktop-" + connectionKey
         let pluginName = "personastack-persona-" + connectionKey
-        let plugins = try directories(["Library", "Application Support", "PersonaStack", "LocalHarnessPlugins", harness, profileKey], below: root)
+        let plugins = try directories(["Library", "Application Support", DesktopBuild.displayName,
+                                       "LocalHarnessPlugins", harness, profileKey], below: root)
         let activeURL = plugins.appendingPathComponent(connectionKey + ".json")
+        guard !exists(activeURL.deletingPathExtension().appendingPathExtension("remove.json")) else { throw LocalSessionError.staleRequest }
         logger.notice("local session plugin ownership validation started")
         let previous = try activeOwnership(at: activeURL, under: plugins, harness: harness, profile: profilePath, marketplace: marketplaceName, plugin: pluginName)
         logger.notice("local session plugin ownership validation completed")
@@ -179,17 +188,21 @@ public struct LocalSessionFiles {
                                                         profile: profilePath, source: directory.path, digest: try ownedSourceDigest(directory),
                                                         connectionID: bundle.connectionID, origin: Self.origin(appURL), workspaceID: bundle.workspaceID,
                                                         personaID: bundle.personaID, personaName: bundle.personaName, mcpURL: bundle.mcpURL, mcpReady: false, hookReady: false)
+            ownership.firstCredentialPending = previous == nil || previous?.firstCredentialPending == true
             stagedOwnership = ownership
             try write(JSONEncoder().encode(ownership), to: directory.appendingPathComponent(".personastack-plugin-owner.json"))
             try installPlugin(bundle.harness, executable: executable, home: root, profile: profile, marketplace: marketplace,
                               harnessEnvironment: harnessEnvironment, ownership: ownership, previous: previous,
                               willMutate: { pluginManagerMutated = true },
                               marketplaceRegistered: { marketplaceRegistered = true })
-            ownership.hookReady = true
             stagedOwnership = ownership
             try saveOwnership(ownership, at: activeURL)
             if bundle.harness == .codex { try commandRunner(executable, ["features", "enable", "hooks"], pluginEnvironment(harness: bundle.harness, home: root, profile: profile, inherited: harnessEnvironment), false) }
             try configureMCP(bundle, executable: executable, environment: pluginEnvironment(harness: bundle.harness, home: root, profile: profile, inherited: harnessEnvironment), previous: previous)
+            // Commit only once the installation is repairable through its ownership record.
+            try commitCredential()
+            ownership.firstCredentialPending = nil
+            ownership.hookReady = true
             ownership.mcpReady = true
             stagedOwnership = ownership
             try saveOwnership(ownership, at: activeURL)
@@ -231,7 +244,12 @@ public struct LocalSessionFiles {
     }
 
     private func connectionRoot(_ harness: LocalSessionHarness, probe: LocalSessionHarnessProbe) -> URL {
-        probe.home.resolvingSymlinksInPath().appendingPathComponent("Library/Application Support/PersonaStack/LocalHarnessPlugins/" + (harness == .codex ? "codex" : "claude-code") + "/" + profileHash(probe.profile.resolvingSymlinksInPath().path))
+        probe.home.resolvingSymlinksInPath()
+            .appendingPathComponent("Library/Application Support")
+            .appendingPathComponent(DesktopBuild.displayName)
+            .appendingPathComponent("LocalHarnessPlugins")
+            .appendingPathComponent(harness == .codex ? "codex" : "claude-code")
+            .appendingPathComponent(profileHash(probe.profile.resolvingSymlinksInPath().path))
     }
 
     public func connections(_ harness: LocalSessionHarness, probe: LocalSessionHarnessProbe, appURL: URL) throws -> [Connection] {
@@ -259,10 +277,43 @@ public struct LocalSessionFiles {
         var mcpRemoved = false
         var pluginRemoved = false
         var marketplaceRemoved = false
+        var revoked: Bool?
     }
 
-    public func remove(_ connectionID: String, harness: LocalSessionHarness, probe: LocalSessionHarnessProbe, appURL: URL) throws {
+    private func saveRemoval(_ progress: RemovalProgress, to path: URL) throws {
+        if exists(path) { try requireOwnedFile(path) }
+        try JSONEncoder().encode(progress).write(to: path, options: .atomic)
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+    }
+
+    public func recordRevocation(_ id: String, harness: LocalSessionHarness, probe: LocalSessionHarnessProbe, appURL: URL) throws {
+        let (path, _) = try ownedConnection(id, harness: harness, probe: probe, appURL: appURL)
+        let marker = path.deletingPathExtension().appendingPathExtension("remove.json")
+        var progress = RemovalProgress()
+        if exists(marker) {
+            try requireOwnedFile(marker)
+            progress = try JSONDecoder().decode(RemovalProgress.self, from: Data(contentsOf: marker))
+        }
+        progress.revoked = true
+        try saveRemoval(progress, to: marker)
+    }
+
+    public func revocationRecorded(_ id: String, harness: LocalSessionHarness, probe: LocalSessionHarnessProbe, appURL: URL) throws -> Bool {
+        let (path, owner) = try ownedConnection(id, harness: harness, probe: probe, appURL: appURL)
+        let progress = path.deletingPathExtension().appendingPathExtension("remove.json")
+        if exists(progress) {
+            try requireOwnedFile(progress)
+            if try JSONDecoder().decode(RemovalProgress.self, from: Data(contentsOf: progress)).revoked == true { return true }
+        }
+        // Only an unfinished first installation can legitimately lack an item.
+        guard owner.firstCredentialPending == true else { return false }
+        return try HarnessActivityKeychain().readIfPresent(id) == nil
+    }
+
+    public func remove(_ connectionID: String, harness: LocalSessionHarness, probe: LocalSessionHarnessProbe, appURL: URL,
+                       afterRevocation: (() throws -> Void)? = nil) throws {
         if connectionID.lowercased() == legacyID(probe.profile), let (path, owner, _, _) = try legacyConnection(harness, probe: probe, appURL: appURL) {
+            try afterRevocation?()
             try removeLegacy(path, owner: owner, harness: harness, probe: probe)
             return
         }
@@ -273,10 +324,10 @@ public struct LocalSessionFiles {
             try requireOwnedFile(progressPath)
             progress = try JSONDecoder().decode(RemovalProgress.self, from: Data(contentsOf: progressPath))
         }
-        func save() throws {
-            if exists(progressPath) { try requireOwnedFile(progressPath) }
-            try JSONEncoder().encode(progress).write(to: progressPath, options: .atomic)
-            try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: progressPath.path)
+        func save() throws { try saveRemoval(progress, to: progressPath) }
+        if afterRevocation != nil, progress.revoked != true {
+            progress.revoked = true
+            try save()
         }
         let environment = pluginEnvironment(harness: harness, home: probe.home, profile: probe.profile, inherited: probe.environment)
         let marketplace = URL(fileURLWithPath: owner.source).appendingPathComponent("marketplace")
@@ -313,6 +364,7 @@ public struct LocalSessionFiles {
                 try save()
             }
         }
+        try afterRevocation?()
         try manager.removeItem(at: URL(fileURLWithPath: owner.source))
         try manager.removeItem(at: path)
         if exists(progressPath) { try manager.removeItem(at: progressPath) }
@@ -517,8 +569,11 @@ public struct LocalSessionFiles {
     }
 
     private func replaceActiveOwnership(_ ownership: LocalHarnessPluginOwnership, at activeURL: URL) throws {
-        if exists(activeURL) { try manager.removeItem(at: activeURL) }
-        try write(JSONEncoder().encode(ownership), to: activeURL)
+        if exists(activeURL) { try requireOwnedFile(activeURL) }
+        let temporary = activeURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".tmp")
+        try write(JSONEncoder().encode(ownership), to: temporary)
+        defer { try? manager.removeItem(at: temporary) }
+        guard rename(temporary.path, activeURL.path) == 0 else { throw LocalSessionError.unsafeFiles }
     }
 
     private func preparedSkills(bundle: LocalSessionBundle, appURL: URL, profile: URL) throws -> [(name: String, ownership: Data, files: [LocalSessionSkillFile])] {

@@ -87,6 +87,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
     private var closePending = false
     private var awaitingInitialPage = true
     private var documentGeneration = UUID()
+    private var previews = ChatPreviewPolicy()
     private let mediaPermission = DesktopMediaCapturePermission.shared
     init(url: URL, loadPage: Bool = true, defaults: UserDefaults = .standard,
          navigateMainWindow: @escaping (URL) -> Void = { _ in },
@@ -107,7 +108,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
                 document.head.appendChild(style);
             })();
             """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        config.websiteDataStore = .default()
+        config.websiteDataStore = DesktopWebSession.store
         config.applicationNameForUserAgent = "PersonaStackDesktop/1"
         webView = ChatWebView(frame: .zero, configuration: config)
         downloads = PopoutDownloads(webView: webView, appURL: url)
@@ -115,8 +116,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         super.init()
-        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "personastackChatWindow")
-        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: DesktopMediaCapturePermission.bridgeName)
+        ChatWindowBridge.install(in: config.userContentController, handler: self)
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = false
         window.minSize = NSSize(width: 340, height: 396)
@@ -141,13 +141,14 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         disposed = true
         mediaPermission.cancel(owner: documentGeneration)
         webView.setMicrophoneCaptureState(.none)
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: DesktopMediaCapturePermission.bridgeName, contentWorld: .page)
+        for name in ChatWindowBridge.names {
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: name, contentWorld: ChatWindowBridge.world)
+        }
         downloads.invalidate()
         presentation.invalidate()
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "personastackChatWindow", contentWorld: .page)
         if !closePending {
             window.close()
             onClose()
@@ -184,6 +185,8 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
 
     func navigationResponsePolicy(isMainFrame: Bool, response: URLResponse,
                                   canShowMIMEType: Bool) -> WKNavigationResponsePolicy {
+        guard !disposed else { return .cancel }
+        if !isMainFrame, let http = response as? HTTPURLResponse, !previews.observe(http, app: url) { return .cancel }
         if isMainFrame, let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             dispose()
             return .cancel
@@ -193,6 +196,10 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        guard !disposed, !closePending, message.webView === webView, webView.url == url,
+              message.frameInfo.request.url == url else {
+            replyHandler(nil, "Inactive chat window."); return
+        }
         if message.name == DesktopMediaCapturePermission.bridgeName {
             let owner = documentGeneration
             mediaPermission.handleMessage(message.body, owner: owner,
@@ -204,7 +211,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
                 }, reply: replyHandler)
             return
         }
-        guard message.webView === webView, ChatWindowManager.trusted(message, base: url),
+        guard message.name == "personastackChatWindow", ChatWindowManager.trusted(message, base: url),
               let command = ChatWindowCommand.parse(message.body, main: false) else {
             replyHandler(nil, "Invalid chat window request."); return
         }
@@ -274,6 +281,12 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard webView === self.webView, let destination = action.request.url else { return .cancel }
+        if action.targetFrame?.isMainFrame == false {
+            guard !disposed, !collapsed, !action.shouldPerformDownload, webView.url == url,
+                  previews.allowsFrame(destination, source: action.sourceFrame.request.url,
+                                       fromMain: action.sourceFrame.isMainFrame, app: url) else { return .cancel }
+            return .allow
+        }
         return navigationPolicy(for: destination, userActivated: action.navigationType == .linkActivated,
                                 mainFrame: action.targetFrame?.isMainFrame == true,
                                 sourceIsMainFrame: action.sourceFrame.isMainFrame,
@@ -291,6 +304,11 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
             return .allow
         }
         guard sourceIsMainFrame else { return .cancel }
+        if destination.path.hasPrefix("/user/personas/chat/preview/"), NavigationPolicy.keepsInApp(destination, appURL: url) {
+            if downloadRequested && ChatPreviewPolicy.selection(destination, route: "content", app: url) { return .download }
+            if userActivated && ChatPreviewPolicy.selection(destination, route: "view", app: url) { openExternalURL(destination) }
+            return .cancel
+        }
         if NavigationPolicy.shouldDownload(destination, requested: downloadRequested, appURL: url) { return .download }
         if destination == url && mainFrame { return .allow }
         guard userActivated else {
@@ -314,6 +332,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
         guard webView === self.webView else { return }
         mediaPermission.cancel(owner: documentGeneration)
         documentGeneration = UUID()
+        previews = ChatPreviewPolicy()
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -337,6 +356,7 @@ final class PersonaChatWindow: NSObject, WKScriptMessageHandlerWithReply, WKNavi
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
+        guard !disposed, frame.isMainFrame, webView === self.webView else { completionHandler(nil); return }
         WindowPresentation.presentUploadPanel(for: webView, parameters: parameters, completionHandler: completionHandler)
     }
 

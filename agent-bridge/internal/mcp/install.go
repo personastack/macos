@@ -17,6 +17,7 @@ import (
 	"github.com/personastack/macos/agent-bridge/internal/hermessetup"
 	"github.com/personastack/macos/agent-bridge/internal/openclawauth"
 	"github.com/personastack/macos/agent-bridge/internal/runtime"
+	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
 )
 
@@ -90,6 +91,11 @@ func ConfigureBinding(b *config.Binding, repairHermesToolset bool, openClawAppsC
 	if b.NativeConfigPath == "" || b.NativeMCPServer == "" || b.InventorySeed == "" || b.PersonaMCPToken == "" || b.PersonaMCPURL == "" {
 		return InstallResult{}, fmt.Errorf("scoped profile and native MCP credential required")
 	}
+	lock, err := lockNativeConfig(b.NativeConfigPath)
+	if err != nil {
+		return InstallResult{}, err
+	}
+	defer lock.Close()
 	doc, err := readConfig(b.NativeConfigPath)
 	if err != nil {
 		return InstallResult{}, err
@@ -174,7 +180,12 @@ func RemoveOwned(b config.Binding) error {
 	if canonical != record.CanonicalConfigPath {
 		return fmt.Errorf("cleanup_required: config target changed")
 	}
-	doc, err := readConfig(record.ConfigPath)
+	lock, err := lockNativeConfig(canonical)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	doc, err := readConfig(canonical)
 	if err != nil {
 		return err
 	}
@@ -195,6 +206,23 @@ func RemoveOwned(b config.Binding) error {
 	entries.Content = append(entries.Content[:index], entries.Content[index+2:]...)
 	return writeConfig(canonical, doc, b.RuntimeKind)
 }
+
+// Both bridge variants may explicitly select the same physical profile.
+// Protect the existing in-place config update, including its ownership check.
+// Contention is a local retry, never a wait on the sibling's running agent.
+func lockNativeConfig(path string) (*os.File, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open native config for update: %w", err)
+	}
+	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("busy: native profile configuration unavailable: %w", err)
+	}
+	return file, nil
+}
+
 func readConfig(path string) (*yaml.Node, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {

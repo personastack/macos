@@ -4,7 +4,7 @@ import ServiceManagement
 import Testing
 @testable import PersonaStack
 
-private enum PermissionBridgeFixtureError: Error { case unplannedCall, presenterDidNotOpen, readbackDidNotStart }
+private enum PermissionBridgeFixtureError: Error { case unplannedCall, presenterDidNotOpen, readbackDidNotStart, enrollmentDidNotSuspend }
 
 private final class PermissionBridgeCredentials: DesktopControlCredentialStoring, @unchecked Sendable {
     private let lock = NSLock()
@@ -193,7 +193,8 @@ private struct PermissionBridgeFixture {
     let manager: DesktopControlSetupManager
     let page: DesktopControlSetupManager.Page
 
-    init(allowEnrollment: Bool = false, allowReplacement: Bool = false, automaticTimeout: Duration = .seconds(60)) throws {
+    init(allowEnrollment: Bool = false, allowReplacement: Bool = false, automaticTimeout: Duration = .seconds(60),
+         hostedCompletionTimeout: Duration = .seconds(60)) throws {
         let configuration = DesktopEnvironmentConfiguration.production
         let payload = try JSONSerialization.data(withJSONObject: [
             "installation_id": "permission-fixture", "machine_credential": String(repeating: "A", count: 43),
@@ -207,7 +208,8 @@ private struct PermissionBridgeFixture {
         suite = "permission-bridge-\(UUID().uuidString)"
         preferences = try #require(UserDefaults(suiteName: suite))
         manager = DesktopControlSetupManager(runtime: runtime, enrollment: enrollment, credentials: credentials,
-            preferences: preferences, configurationProvider: { configuration }, permissionPresenter: presenter, automaticRequestTimeout: automaticTimeout)
+            preferences: preferences, configurationProvider: { configuration }, permissionPresenter: presenter,
+            automaticRequestTimeout: automaticTimeout, hostedCompletionTimeout: hostedCompletionTimeout)
         page = DesktopControlSetupManager.Page(appURL: configuration.appURL)
         page.setupScope.synchronize("workspace-session")
     }
@@ -247,6 +249,16 @@ private struct PermissionBridgeFixture {
             await Task.yield()
         }
         throw PermissionBridgeFixtureError.presenterDidNotOpen
+    }
+
+    func waitForSuspendedEnrollment(readyReport: Bool = false) async throws {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            let suspended = readyReport ? await enrollment.isReadyPending : await enrollment.isEnrollmentPending
+            if suspended { return }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        throw PermissionBridgeFixtureError.enrollmentDidNotSuspend
     }
 
     func waitForConfigurationReadbacks(_ count: Int) async throws {
@@ -728,7 +740,7 @@ func permissionBridgeLateCompletionCannotCloseSameScopeSuccessor(finishSuccessor
     await fixture.enrollment.suspendRejectedEnrollment()
     fixture.presenter.autoFinish = true
     let old = Task { await fixture.send(fixture.prepare) }
-    while !(await fixture.enrollment.isEnrollmentPending) { await Task.yield() }
+    try await fixture.waitForSuspendedEnrollment()
     let newScope = "new-workspace-session"
     let synchronization = await fixture.send(["version": "1", "action": "sync", "scope": newScope])
     #expect(synchronization.ok)
@@ -843,13 +855,14 @@ func cuaSetupRechecksUpstreamReadinessBeforeEnrollment() async throws {
 }
 
 @Test @MainActor func cuaBridgePendingPrepareExcludesRetryEvenAfterTimeout() async throws {
-    let fixture = try PermissionBridgeFixture(allowEnrollment: true, automaticTimeout: .milliseconds(100))
+    // Let the hosted callback deadline settle the presenter before the request expires.
+    let fixture = try PermissionBridgeFixture(allowEnrollment: true, hostedCompletionTimeout: .seconds(1))
     defer { fixture.cleanup() }
     fixture.presenter.autoFinish = true
     #expect(await fixture.send(fixture.permissions("open")).ok)
     await fixture.enrollment.suspendRejectedEnrollment()
     let pending = Task { await fixture.send(fixture.prepare) }
-    while !(await fixture.enrollment.isEnrollmentPending) { await Task.yield() }
+    try await fixture.waitForSuspendedEnrollment()
     let duplicate = await fixture.send(fixture.prepare)
     #expect(!duplicate.ok && duplicate.error?.contains("still finishing") == true)
     #expect(!(await pending.value).ok)
@@ -866,7 +879,8 @@ func cuaSetupRechecksUpstreamReadinessBeforeEnrollment() async throws {
 }
 
 @Test @MainActor func cuaBridgeMissingHostedCompletionReturnsWindowToConnectionRecovery() async throws {
-    let fixture = try PermissionBridgeFixture(allowEnrollment: true, automaticTimeout: .milliseconds(100))
+    // Exercise only the missing hosted callback. Enrollment still gets its normal request budget.
+    let fixture = try PermissionBridgeFixture(allowEnrollment: true, hostedCompletionTimeout: .seconds(1))
     defer { fixture.cleanup() }
     fixture.presenter.autoFinish = true
     #expect(await fixture.send(fixture.permissions("open")).ok)
@@ -895,7 +909,7 @@ func cuaBridgeConfirmedPreparationRecoversWithoutAttachingOrEnrollingAgain(exist
     #expect(await fixture.send(fixture.permissions("open")).ok)
     await fixture.enrollment.suspendReadyReport()
     let pending = Task { await fixture.send(fixture.prepare) }
-    while !(await fixture.enrollment.isReadyPending) { await Task.yield() }
+    try await fixture.waitForSuspendedEnrollment(readyReport: true)
     #expect(!(await pending.value).ok)
     #expect(!fixture.runtime.gatewayConnected)
     #expect(fixture.credentials.counts.saves == 1)
@@ -968,7 +982,7 @@ func cuaBridgeConfirmedPreparationRecoversWithoutAttachingOrEnrollingAgain(exist
     #expect(await fixture.send(fixture.permissions("open")).ok)
     await fixture.enrollment.suspendSuccessfulEnrollment()
     let pending = Task { await fixture.send(fixture.prepare) }
-    while !(await fixture.enrollment.isEnrollmentPending) { await Task.yield() }
+    try await fixture.waitForSuspendedEnrollment()
     let early = await fixture.send(["version": "1", "action": "state", "scope": "workspace-session"])
     #expect(early.ok && early.installationID == nil)
     #expect(!(await pending.value).ok)

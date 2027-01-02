@@ -3,6 +3,7 @@ package targetinventory
 import (
 	"encoding/json"
 	"github.com/personastack/agent-gateway/pkg/externalagentprotocol"
+	"github.com/personastack/macos/agent-bridge/internal/buildinfo"
 	"github.com/personastack/macos/agent-bridge/internal/runtime"
 	"os"
 	"path/filepath"
@@ -110,5 +111,32 @@ func TestNativeOpenClawAgentLabelsAndLimits(t *testing.T) {
 	profiles, warnings = DiscoverAt(home, "fixture", 501, 20, runtime.AdapterKindOpenClaw, "seed")
 	if len(warnings) != 1 || profiles[0].ConflictCode != "native_config_unsupported" || len(profiles[0].OpenClawAgents) != 0 {
 		t.Fatal("overlong native label was accepted")
+	}
+}
+
+func TestParallelProfileDiscovery(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	for _, name := range []string{".openclaw", ".openclaw-dev"} {
+		root := filepath.Join(home, name)
+		err := os.Mkdir(root, 0700)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = os.WriteFile(filepath.Join(root, "openclaw.json"), []byte("{}"), 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	profiles, warnings := DiscoverAt(home, "fixture", 501, 20, runtime.AdapterKindOpenClaw, "seed")
+	if len(profiles) != 2 || len(warnings) > 0 {
+		t.Fatalf("profiles: %d, warnings: %v", len(profiles), warnings)
+	}
+	preferred := "default"
+	if buildinfo.Current() == buildinfo.Dev {
+		preferred = "dev"
+	}
+	if profiles[0].Resolved.ProfileName != preferred || SharedPhysicalTarget(profiles[0].Resolved, profiles[1].Resolved) {
+		t.Fatalf("expected independent profiles with %s first", preferred)
 	}
 }

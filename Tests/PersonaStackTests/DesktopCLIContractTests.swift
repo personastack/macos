@@ -15,10 +15,11 @@ private actor DesktopCLIFake: DesktopShellControlling {
     }
     func retainedExecutionIDs() -> Set<UUID> { active ? [id] : [] }
     func start(command: String, workingDirectory: String, timeout: TimeInterval, terminalMode: DesktopTerminalMode,
-               rows: UInt16, columns: UInt16) throws -> DesktopProcessRead {
+               rows: UInt16, columns: UInt16, waitMilliseconds: Int) throws -> DesktopProcessRead {
         #expect(command == "command with ' shell syntax; $(code)")
         #expect(workingDirectory == "/tmp")
         #expect(timeout == 300)
+        #expect(waitMilliseconds == 1000)
         calls.append("start"); active = true
         return result(chunks: [])
     }
@@ -54,7 +55,9 @@ private actor DesktopCLIFake: DesktopShellControlling {
         #expect(parsed.timeout == 300)
         #expect(parsed.command == "echo '$HOME'; printf '\\xff'")
         for (key, value) in [("unknown", .bool(true)), ("terminal_mode", .string("bad")), ("timeout_seconds", .number(0)),
-                             ("terminal_rows", .number(20)), ("command", .string("a\0b")), ("working_directory", .string("relative"))] as [(String, DesktopControlJSONValue)] {
+                             ("terminal_rows", .number(20)), ("command", .string("a\0b")), ("working_directory", .string("relative")),
+                             ("working_directory", .string("")), ("command", .string(" ")), ("wait_ms", .number(-1)), ("wait_ms", .number(0.5)),
+                             ("wait_ms", .number(10001))] as [(String, DesktopControlJSONValue)] {
             var invalid = values; invalid[key] = value
             #expect(throws: DesktopShellError.self) { try DesktopCLIArguments(operation: "desktop_control_execute", arguments: .object(invalid)) }
         }
@@ -253,6 +256,237 @@ private actor DesktopCLIFake: DesktopShellControlling {
         #expect(await executor.handle(frame("desktop_control_exec_status", target: successor,
             args: ["control_token": newToken, "execution_id": id]), proxy: nil).errorCode == "desktop_execution_not_found")
         #expect(await fake.history() == afterCleanup)
+        #expect(await executor.close())
+    }
+}
+
+@Suite @MainActor struct ManagedDesktopControlTests {
+    private func frame(_ operation: String, run: String = "run", version: Int64 = 1, managed: Int? = 1,
+                       token: String = "auto", args: [String: DesktopControlJSONValue] = [:]) -> DesktopControlFrame {
+        let target = DesktopControlTarget(installationID: "installation", workspaceID: "workspace", configID: "config",
+                                          personaID: "persona", runID: run, generation: 1, configVersion: version)
+        var fields = args
+        if operation != "desktop_control_status" && operation != "desktop_control_acquire" {
+            fields["control_token"] = .string(token)
+        }
+        return DesktopControlFrame(type: "command", requestID: UUID().uuidString, target: target, operation: operation,
+                                   arguments: .object(fields), deadlineAt: Date().addingTimeInterval(30), managedVersion: managed)
+    }
+
+    private var fakeCommand: [String: DesktopControlJSONValue] {
+        ["command": .string("command with ' shell syntax; $(code)"), "working_directory": .string("/tmp")]
+    }
+
+    @Test func passiveStatusMalformedAndStaleRequestsNeverReserve() async throws {
+        let fake = DesktopCLIFake()
+        let executor = DesktopControlCommandExecutor(shell: fake)
+        let status = frame("desktop_control_status")
+        let decoded = try JSONDecoder().decode(DesktopControlFrame.self, from: JSONEncoder().encode(status))
+        #expect(decoded.managedVersion == 1)
+        #expect(await executor.handle(decoded, proxy: nil).type == "result")
+        let id = DesktopControlJSONValue.string(UUID().uuidString)
+        for request in [
+            frame("desktop_control_execute", managed: nil, args: fakeCommand),
+            frame("desktop_control_execute", managed: 2, args: fakeCommand),
+            frame("desktop_control_execute", token: "invalid", args: fakeCommand),
+            frame("desktop_control_execute", token: "", args: fakeCommand),
+            frame("desktop_control_execute", args: ["command": .string("")]),
+            frame("desktop_control_exec_status", args: ["execution_id": id]),
+            frame("desktop_control_file", args: ["action": .string("close"), "handle": id]),
+            frame("desktop_control_release"),
+        ] {
+            #expect(await executor.handle(request, proxy: nil).type == "failure")
+            #expect(executor.currentLease == nil)
+        }
+        #expect(await fake.history().isEmpty)
+        #expect(await executor.close())
+    }
+
+    @Test func simultaneousFirstCommandsChooseOneOwnerAndEndRunFencesLateWork() async throws {
+        let fake = DesktopCLIFake()
+        let executor = DesktopControlCommandExecutor(shell: fake)
+        let requests = (0..<8).map { frame("desktop_control_execute", run: "run-\($0)", args: fakeCommand) }
+        let tasks = requests.map { request in Task { @MainActor in await executor.handle(request, proxy: nil) } }
+        var success = 0
+        for task in tasks {
+            let response = await task.value
+            if response.type == "result" { success += 1 } else { #expect(response.errorCode == "desktop_busy") }
+        }
+        #expect(success == 1)
+        let lease = try #require(executor.currentLease)
+        #expect(await fake.history() == ["start"])
+        #expect(await executor.handle(frame("desktop_control_release", run: lease.runID, version: 2), proxy: nil).type == "failure")
+        #expect(await executor.handle(frame("desktop_control_acquire", run: lease.runID), proxy: nil).type == "failure")
+        #expect(executor.currentLease?.token == lease.token)
+        let done = frame("desktop_control_release", run: lease.runID, args: ["end_run": .bool(true)])
+        #expect(await executor.handle(done, proxy: nil).type == "result")
+        #expect(await fake.history() == ["start", "stop", "close"])
+        #expect(await executor.handle(frame("desktop_control_execute", run: lease.runID, args: fakeCommand), proxy: nil).type == "failure")
+        #expect(executor.currentLease == nil)
+        let harness = "harness:11111111-1111-4111-8111-111111111111"
+        #expect(await executor.handle(frame("desktop_control_execute", run: harness, args: fakeCommand), proxy: nil).type == "result")
+        #expect(await executor.handle(done, proxy: nil).type == "result")
+        #expect(await executor.handle(frame("desktop_control_release", run: harness, args: ["end_run": .bool(true)]), proxy: nil).type == "failure")
+        #expect(executor.currentLease?.runID == harness)
+        #expect(await executor.handle(frame("desktop_control_release", run: harness), proxy: nil).type == "result")
+        #expect(executor.currentLease == nil)
+        #expect(await executor.close())
+    }
+
+    @Test func runningProcessExtendsIdleButNeverHardLimit() async throws {
+        var clock = ContinuousClock.now
+        let fake = DesktopCLIFake()
+        let executor = DesktopControlCommandExecutor(now: { clock }, shell: fake)
+        #expect(await executor.handle(frame("desktop_control_execute", args: fakeCommand), proxy: nil).type == "result")
+        let token = try #require(executor.currentLease?.token)
+        clock += .seconds(91)
+        await executor.expireLeaseIfNeeded()
+        #expect(executor.currentLease?.token == token)
+        clock += .seconds(1709)
+        await executor.expireLeaseIfNeeded()
+        #expect(executor.currentLease == nil)
+        #expect(await fake.history() == ["start", "stop", "close"])
+        #expect(await executor.close())
+    }
+
+    @Test(arguments: [0, 7])
+    func shortCommandReturnsFinalBytesAndNativeHome(exit: Int) async throws {
+        let executor = DesktopControlCommandExecutor()
+        let command = "printf 'out-marker'; printf 'err-marker' >&2; exit \(exit)"
+        let request = frame("desktop_control_execute", args: ["command": .string(command), "wait_ms": .number(5_000)])
+        let reply = await executor.handle(request, proxy: nil)
+        #expect(await executor.close())
+        guard case .object(let fields)? = reply.result, case .array(let chunks)? = fields["chunks"] else {
+            Issue.record("missing command output \(reply.errorCode ?? "")"); return
+        }
+        #expect(fields["working_directory"] == .string(FileManager.default.homeDirectoryForCurrentUser.path))
+        #expect(fields["control_token"] == nil)
+        #expect(fields["state"] == .string("exited"))
+        #expect(fields["exit_code"] == .number(Double(exit)))
+        #expect(fields["output_complete"] == .bool(true))
+        var output: [String: Data] = [:]
+        for chunk in chunks {
+            guard case .object(let part) = chunk, case .string(let stream)? = part["stream"],
+                  case .string(let raw)? = part["data_base64"], let bytes = Data(base64Encoded: raw) else {
+                Issue.record("invalid output chunk"); return
+            }
+            output[stream, default: Data()].append(bytes)
+        }
+        #expect(output["stdout"]?.suffix(10) == Data("out-marker".utf8))
+        #expect(output["stderr"]?.suffix(10) == Data("err-marker".utf8))
+    }
+
+    @Test func quietCommandReturnsHandleAndCanBeCancelled() async throws {
+        let executor = DesktopControlCommandExecutor()
+        let start = frame("desktop_control_execute", args: ["command": .string("sleep 20"), "wait_ms": .number(50)])
+        let reply = await executor.handle(start, proxy: nil)
+        guard case .object(let fields)? = reply.result, let id = fields["execution_id"] else {
+            Issue.record("missing command handle"); await executor.close(); return
+        }
+        #expect(fields["state"] == .string("running"))
+        let cancel = frame("desktop_control_exec_cancel", args: ["execution_id": id])
+        #expect(await executor.handle(cancel, proxy: nil).type == "result")
+        #expect(await executor.handle(frame("desktop_control_release"), proxy: nil).type == "result")
+        #expect(await executor.handle(cancel, proxy: nil).errorCode == "desktop_control_required")
+        #expect(executor.currentLease == nil)
+        #expect(await executor.close())
+    }
+}
+
+private actor ManagedObservationFixture: CuaToolCalling {
+    private(set) var observed = false
+    func sessionOwnerHasExited() -> Bool { true }
+    func callTool(name: String, argumentsJSON: Data, timeout: Int32) throws -> Data {
+        #expect(["active_context", "get_window_state", "get_browser_state"].contains(name))
+        observed = true
+        return Data(#"{"jsonrpc":"2.0","id":1,"result":{"content":[]}}"#.utf8)
+    }
+}
+
+extension ManagedDesktopControlTests {
+    @Test(arguments: ["get_window_state", "get_browser_state"])
+    func onlyFreshWindowObservationCanAcquire(_ name: String) async throws {
+        let proxy = ManagedObservationFixture()
+        let executor = DesktopControlCommandExecutor()
+        let window: [String: DesktopControlJSONValue] = ["pid": .number(41), "window_id": .number(52)]
+        let prepare = frame("desktop_control_browser", args: ["tool": .string("browser_prepare"), "arguments": .object(window)])
+        #expect(await executor.handle(prepare, proxy: proxy).errorCode == "desktop_control_required")
+        var stale = window
+        stale[name == "get_window_state" ? "since" : "refresh_target_id"] = .string("prior")
+        let continuation = frame("desktop_control_observe", args: ["tool": .string(name), "arguments": .object(stale)])
+        #expect(await executor.handle(continuation, proxy: proxy).errorCode == "desktop_control_required")
+        #expect(executor.currentLease == nil)
+        #expect(await proxy.observed == false)
+        let fresh = frame("desktop_control_observe", args: ["tool": .string(name), "arguments": .object(window)])
+        #expect(await executor.handle(fresh, proxy: proxy).type == "result")
+        #expect(await proxy.observed)
+        #expect(await executor.close())
+    }
+
+    @Test func staleInputCannotStartControlAndFreshObservationSharesLeaseWithFilesAndShell() async throws {
+        let proxy = ManagedObservationFixture()
+        let fake = DesktopCLIFake()
+        let executor = DesktopControlCommandExecutor(shell: fake)
+        let click = frame("desktop_control_input", args: ["tool": .string("click"), "arguments": .object([:])])
+        #expect(await executor.handle(click, proxy: proxy).errorCode == "desktop_control_required")
+        let malformed = frame("desktop_control_observe", args: ["tool": .string("active_context"),
+            "arguments": .object(["session": .string("borrowed")])])
+        #expect(await executor.handle(malformed, proxy: proxy).errorCode == "invalid_arguments")
+        #expect(executor.currentLease == nil)
+        #expect(await proxy.observed == false)
+        let observe = frame("desktop_control_observe", args: ["tool": .string("active_context"), "arguments": .object([:])])
+        #expect(await executor.handle(observe, proxy: proxy).type == "result")
+        let token = try #require(executor.currentLease?.token)
+        let path = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try Data("hello".utf8).write(to: path)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let open = frame("desktop_control_file", args: ["action": .string("open"), "path": .string(path.path)])
+        let reply = await executor.handle(open, proxy: nil)
+        guard case .object(let fields)? = reply.result, let handle = fields["handle"] else {
+            Issue.record("missing handle \(reply.errorCode ?? "")"); await executor.close(); return
+        }
+        #expect(await executor.diagnostics().openFileHandles == 1)
+        #expect(await executor.handle(frame("desktop_control_execute", args: fakeCommand), proxy: nil).type == "result")
+        #expect(executor.currentLease?.token == token)
+        #expect(await executor.handle(frame("desktop_control_release"), proxy: nil).type == "result")
+        #expect(await executor.diagnostics().openFileHandles == 0)
+        let close = frame("desktop_control_file", args: ["action": .string("close"), "handle": handle])
+        #expect(await executor.handle(close, proxy: nil).errorCode == "desktop_control_required")
+        #expect(await executor.handle(click, proxy: proxy).errorCode == "desktop_control_required")
+        #expect(executor.currentLease == nil)
+        #expect(await executor.close())
+    }
+}
+
+extension ManagedDesktopControlTests {
+    @Test func hostedCancellationEndsExplicitLeaseAndItsProcess() async throws {
+        let fake = DesktopCLIFake()
+        let executor = DesktopControlCommandExecutor(shell: fake)
+        let acquired = await executor.handle(frame("desktop_control_acquire"), proxy: nil)
+        guard case .object(let result)? = acquired.result, case .string(let token)? = result["control_token"]
+        else { Issue.record("missing explicit token"); return }
+        let command = frame("desktop_control_execute", token: token, args: fakeCommand)
+        #expect(await executor.handle(command, proxy: nil).type == "result")
+        let stop = frame("desktop_control_release", args: ["end_run": .bool(true)])
+        #expect(await executor.handle(stop, proxy: nil).type == "result")
+        #expect(await fake.history() == ["start", "stop", "close"])
+        #expect(executor.currentLease == nil)
+        #expect(await executor.handle(command, proxy: nil).type == "failure")
+        #expect(await executor.close())
+    }
+
+    @Test func runEndingBeforeItsFirstCommandFencesDelayedWork() async throws {
+        let fake = DesktopCLIFake()
+        let executor = DesktopControlCommandExecutor(shell: fake)
+        let finished = frame("desktop_control_release", args: ["end_run": .bool(true)])
+        #expect(await executor.handle(finished, proxy: nil).type == "result")
+        #expect(await executor.handle(frame("desktop_control_execute", args: fakeCommand), proxy: nil).type == "failure")
+        #expect(await executor.handle(frame("desktop_control_acquire"), proxy: nil).type == "failure")
+        #expect(executor.currentLease == nil)
+        #expect(await fake.history().isEmpty)
+        #expect(await executor.handle(frame("desktop_control_acquire", run: "next"), proxy: nil).type == "result")
+        #expect(await executor.handle(frame("desktop_control_release", run: "next"), proxy: nil).type == "failure")
+        #expect(executor.currentLease?.runID == "next")
         #expect(await executor.close())
     }
 }

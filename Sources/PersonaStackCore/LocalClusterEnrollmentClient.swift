@@ -18,7 +18,11 @@ public struct LocalClusterURLTransport: LocalClusterHTTPTransport {
         session = URLSession(configuration: configuration, delegate: RedirectBlocker(), delegateQueue: nil)
     }
     public func request(_ request: URLRequest) async throws -> (Data, Int) {
+#if os(macOS)
+        let (data, response) = try await session.boundedControlResponse(for: request, limit: AgentBridgeRequest.maximumBytes)
+#else
         let (data, response) = try await session.data(for: request)
+#endif
         guard let response = response as? HTTPURLResponse, data.count <= AgentBridgeRequest.maximumBytes else { throw AgentBridgeFailure.invalidRequest }
         return (data, response.statusCode)
     }

@@ -369,6 +369,16 @@ private func boundKeychainRecoveryInstallation() throws -> DesktopControlInstall
     #expect(!preferences.bool(forKey: DesktopControlPreferenceKeys.relayEnabled(.production)))
 }
 
+@Test @MainActor func enableDesktopControlWithoutEnrollmentNeedsSetupBeforeAnyCuaWork() async throws {
+    let installer = DesktopControlInstallerFixture(errors: [])
+    let runtime = DesktopControlRuntime.makeForTesting(installer: installer, credentials: EmptyDesktopControlCredentialStore())
+    let generation = try runtime.beginResume()
+    try await runtime.authorizeSavedInstallation(generation: generation)
+    #expect(runtime.isCurrentLifecycle(generation) && runtime.needsDesktopControlSetup)
+    #expect(!runtime.gatewayConnected && !runtime.hasPendingRelayReconnectForTesting)
+    #expect(await installer.repairArguments.isEmpty)
+}
+
 @Test @MainActor func explicitKeychainRecoveryCachesSameIdentityWithoutResumingPausedRelay() async throws {
     let credentials = AuthorizingDesktopControlCredentialStore(installation: try boundKeychainRecoveryInstallation())
     let runtime = DesktopControlRuntime.makeForTesting(
@@ -805,6 +815,13 @@ func cuaObservationRacePreservesNewerVerificationOwner(stopped: Bool) async thro
     let service = StandaloneRuntimeServiceFixture()
     let runtime = DesktopControlRuntime.makeForTesting(installer: installer, cuaService: service,
         credentials: EmptyDesktopControlCredentialStore(), paused: true)
+    do {
+        let otherInstaller = try #require(DesktopMutationLock(destination: CuaDriverInstaller.applicationDestination))
+        defer { withExtendedLifetime(otherInstaller) {} }
+        await #expect(throws: CuaSetupBlockedError.self) { try await runtime.installCuaForSetup() }
+        #expect(await installer.installations == 0)
+        #expect(await service.setups == 0)
+    }
     try await runtime.installCuaForSetup()
     #expect(await installer.installations == 1)
     #expect(await service.setups == 1)
@@ -830,10 +847,10 @@ func cuaObservationRacePreservesNewerVerificationOwner(stopped: Bool) async thro
     #expect(runtime.paused)
     #expect(runtime.executorCleanupFailedForTesting)
     #expect(!runtime.permissionSetupAvailable)
-    #expect(runtime.cuaSetupBlockReason?.contains("Retry Stop PersonaStack Control") == true)
+    #expect(runtime.cuaSetupBlockReason?.contains("Retry Stop Desktop Control") == true)
     let observed = try? await runtime.observeCuaForSetup()
     if case .unavailable(_, let message) = observed {
-        #expect(message.contains("Retry Stop PersonaStack Control"))
+        #expect(message.contains("Retry Stop Desktop Control"))
     } else { Issue.record("Cleanup failure must retain its specific recovery guidance") }
     #expect(!runtime.isReady())
     await runtime.pause()
@@ -872,7 +889,7 @@ func desktopFirstEnrollmentCheckReconnectsOnlyItsIdleClientAfterStandaloneRestar
             method = request.get("method")
             if method == "notifications/initialized": continue
             if method == "initialize":
-                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.29.1"}}
+                result = {"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"cua","version":"0.91.1"}}
             elif method == "tools/list":
                 result = {"tools":json.loads(base64.b64decode("\#(encodedCatalog)"))}
             elif method == "tools/call" and request["params"]["name"] == "check_permissions":
@@ -1004,7 +1021,7 @@ private actor DelayedCuaDaemonExit: CuaToolCalling {
     func sessionOwnerHasExited() -> Bool { exited }
     func callTool(name: String, argumentsJSON: Data, timeout: Int32) async throws -> Data {
         if name == "end_session" { endCalls += 1; throw CuaMCPProxyError.notStarted }
-        #expect(name == "get_cursor_position")
+        #expect(name == "active_context")
         return Data(#"{"jsonrpc":"2.0","id":1,"result":{"content":[]}}"#.utf8)
     }
 }
@@ -1023,7 +1040,7 @@ func desktopHeartbeatRetriesOwnedCleanupAfterTheDaemonFinallyExits(reason: Strin
     }
     let observe = DesktopControlFrame(type: "command", requestID: "observe", target: target,
         operation: "desktop_control_cua", arguments: .object(["control_token": .string(token),
-            "tool": .string("get_cursor_position"), "arguments": .object([:])]), deadlineAt: .distantFuture)
+            "tool": .string("active_context"), "arguments": .object([:])]), deadlineAt: .distantFuture)
     #expect(await executor.handle(observe, proxy: proxy).type == "result")
     let runtime = DesktopControlRuntime.makeForTesting(installer: DesktopControlInstallerFixture(errors: []),
         credentials: EmptyDesktopControlCredentialStore(), executor: executor, sessionLockState: .unlocked)

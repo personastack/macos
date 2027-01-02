@@ -157,3 +157,46 @@ func TestBoundedProcessOutputNeverRetainsExcessBytes(t *testing.T) {
 		t.Fatal("native process output exceeded its memory bound")
 	}
 }
+
+func TestAlreadyStoppedGuestRequiresClosedDiskAndExitedAgent(t *testing.T) {
+	t.Parallel()
+	fixture := newRuntimeFixture(t)
+	ctx := t.Context()
+	err := fixture.runtime.Install(ctx, runtimeTestScope(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = fixture.runtime.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A second stop command would fail on real Lima even with a clean disk.
+	fixture.failOperation = "stop_vm"
+	before := len(fixture.calls)
+	pidPath := filepath.Join(fixture.runtime.options.Root, "l", InstanceName, "ha.pid")
+	err = os.WriteFile(pidPath, []byte("123"), 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.runtime.dependencies.alive = func(pid int) bool { return pid == 123 }
+	err = fixture.runtime.Stop(ctx)
+	assertMatrixFailure(t, err, ReasonStopFailed)
+	fixture.runtime.dependencies.alive = func(int) bool { return false }
+	fixture.openHandles = true
+	err = fixture.runtime.Stop(ctx)
+	assertMatrixFailure(t, err, ReasonStopFailed)
+	fixture.openHandles = false
+	err = fixture.runtime.Stop(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = fixture.runtime.RemoveData(ctx, runtimeTestScope(), TargetBinding{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range fixture.calls[before:] {
+		if command.Operation == "stop_vm" {
+			t.Fatal("issued redundant stop for an already stopped guest")
+		}
+	}
+}

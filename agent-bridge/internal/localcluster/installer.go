@@ -112,7 +112,7 @@ func (runtime *Runtime) installFresh(ctx context.Context, tree *ownedTree, owner
 		return runtimeFailure(ctx, ReasonSetupFailed, err)
 	}
 	progress(StageChecking)
-	err = runtime.checkBootstrap(ctx)
+	err = runtime.checkBootstrap(ctx, 3*time.Minute)
 	if err != nil {
 		return runtimeFailure(ctx, ReasonSetupFailed, err)
 	}
@@ -292,14 +292,15 @@ TimeoutStartSec=180
 WantedBy=multi-user.target
 `
 
-func (runtime *Runtime) checkBootstrap(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+func (runtime *Runtime) checkBootstrap(ctx context.Context, perCheck time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*perCheck)
 	defer cancel()
+	timeout := fmt.Sprintf("--timeout=%ds", int(perCheck.Seconds()))
 	commands := [][]string{
-		kubeArguments("wait", "--for=condition=Ready", "node/personastack-local", "--timeout=90s"),
-		kubeArguments("-n", "local-path-storage", "rollout", "status", "deployment/local-path-provisioner", "--timeout=90s"),
-		kubeArguments("-n", "kube-system", "rollout", "status", "deployment/coredns", "--timeout=90s"),
-		kubeArguments("-n", "kube-system", "rollout", "status", "deployment/metrics-server", "--timeout=90s"),
+		kubeArguments("wait", "--for=condition=Ready", "node/personastack-local", timeout),
+		kubeArguments("-n", "local-path-storage", "rollout", "status", "deployment/local-path-provisioner", timeout),
+		kubeArguments("-n", "kube-system", "rollout", "status", "deployment/coredns", timeout),
+		kubeArguments("-n", "kube-system", "rollout", "status", "deployment/metrics-server", timeout),
 	}
 	for _, args := range commands {
 		_, err := runtime.guest(ctx, "check_bootstrap", args, nil, false)

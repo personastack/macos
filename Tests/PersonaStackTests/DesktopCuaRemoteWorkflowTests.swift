@@ -252,6 +252,30 @@ struct DesktopCuaRemoteWorkflowTests {
         await nextProxy.assertDrained()
     }
 
+    @Test func twoClientsKeepIndependentSessionsOnOneDriver() async throws {
+        let driver = WorkflowCuaLifecycle()
+        let dev = DesktopControlCommandExecutor()
+        let live = DesktopControlCommandExecutor()
+        let start: [WorkflowCua.Expected] = [.init(name: "start_session"), .init(name: "get_config")]
+        let end = WorkflowCua.Expected(name: "end_session", timeout: 5)
+        let devProxy = WorkflowCua(start + [end], lifecycle: driver)
+        let liveProxy = WorkflowCua(start + [.init(name: "get_config"), end], lifecycle: driver)
+        let devOwner = namedTarget("Dev")
+        let liveOwner = namedTarget("Live")
+        let devToken = try await acquire(dev, target: devOwner)
+        let liveToken = try await acquire(live, target: liveOwner)
+        #expect(await call(dev, devProxy, devToken, "get_config", target: devOwner).type == "result")
+        #expect(await call(live, liveProxy, liveToken, "get_config", target: liveOwner).type == "result")
+        let devSession = try #require(await devProxy.observedSession())
+        let liveSession = try #require(await liveProxy.observedSession())
+        #expect(devSession != liveSession)
+        #expect(await dev.close())
+        #expect(await call(live, liveProxy, liveToken, "get_config", target: liveOwner).type == "result")
+        #expect(await live.close())
+        await devProxy.assertDrained()
+        await liveProxy.assertDrained()
+    }
+
     @Test func unavailableSessionReturnsSafeRecoveryWithoutObserving() async throws {
         let owner = namedTarget("Lumina")
         let proxy = WorkflowCua([
@@ -278,7 +302,7 @@ struct DesktopCuaRemoteWorkflowTests {
         let operations: [(String, [String: DesktopControlJSONValue])] = [
             ("health_report", [:]), ("get_config", [:]),
             ("browser_prepare", ["allow_launch": .bool(true), "profile": .object(["mode": .string("isolated_new")])]),
-            ("page", ["action": .string("get_text"), "pid": .number(123), "window_id": .number(45)]),
+            ("browser_window_tabs", ["pid": .number(123), "window_id": .number(45)]),
             ("start_recording", ["output_dir": .string("/cua/owns/this/path"), "record_video": .bool(false)]),
             ("stop_recording", [:]), ("get_recording_state", [:]),
         ]

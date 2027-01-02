@@ -1,5 +1,11 @@
 import Foundation
 
+extension DesktopBuild {
+    public static var serverSettingsPath: String {
+        isDev ? "Settings → Servers" : "PersonaStack → Advanced → Server Settings…"
+    }
+}
+
 public enum DesktopEnvironmentField: String, Codable, Sendable {
     case app
     case gateway
@@ -19,7 +25,7 @@ extension DesktopEnvironmentConfigurationError: LocalizedError {
         case .invalidURL(.gateway): "Enter an HTTP or HTTPS base URL for the PersonaStack Agent Gateway."
         case .invalidURL(.mcp): "Enter an HTTP or HTTPS base URL for the PersonaStack MCP service."
         case .invalidStoredConfiguration: "Saved PersonaStack server settings are invalid. Review the three server URLs and save them again."
-        case .unconfiguredEnvironment: "This app URL has no trusted Gateway or MCP settings. Enter all three service URLs in Settings → Servers."
+        case .unconfiguredEnvironment: "This app URL has no trusted Gateway or MCP settings. Enter all three service URLs in \(DesktopBuild.serverSettingsPath)"
         }
     }
 }
@@ -186,7 +192,7 @@ public final class DesktopEnvironmentConfigurationStore: @unchecked Sendable {
         return preferences.object(forKey: "desktopEnvironmentConfiguration.v1") != nil
     }
 
-    public func current(fallbackAppURL: URL = DesktopEnvironmentConfiguration.production.appPageURL) throws -> DesktopEnvironmentConfiguration {
+    public func current(fallbackAppURL: URL = DesktopBuild.defaultConfiguration.appPageURL) throws -> DesktopEnvironmentConfiguration {
         if let configuration = try load() { return configuration }
         return try DesktopEnvironmentConfiguration.environment(appURL: fallbackAppURL)
     }

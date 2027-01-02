@@ -170,3 +170,123 @@ struct DesktopSkillFilesTests {
     }
 
 }
+
+extension DesktopSkillFilesTests {
+    @Test(arguments: [false, true])
+    func concurrentDownloadCommitsOnlyOneRevision(replacing: Bool) async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let live = DesktopSkillFiles(metadataRoot: root.appendingPathComponent("live"))
+        let origin = self.origin
+        let digest = replacing ? try live.write(root: root, name: "review", files: artifacts,
+            expectedDigest: "", overwrite: false, origin: origin).digest : ""
+        let destination = root.appendingPathComponent("review")
+        let selected = replacing ? destination : root
+        let (stages, staged) = AsyncStream<Void>.makeStream()
+        let resume = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { staged.finish() }
+            var firstCheck = true
+            do {
+                _ = try live.write(root: root, name: "review", files: [.init(relativePath: "SKILL.md", content: "Live")],
+                                   expectedDigest: digest, overwrite: replacing, origin: origin) {
+                    if firstCheck { firstCheck = false; return }
+                    staged.yield(())
+                    guard resume.wait(timeout: .now() + 20) == .success else { throw LocalSessionError.staleRequest }
+                }
+            } catch { Issue.record(error) }
+        }
+        // A second process bypasses the in-process transfer queue. Pause the first
+        // writer at the final grant check so both writes use the original digest.
+        var competed = false
+        for await _ in stages {
+            competed = true
+            await #expect(processExitsWith: .success) {
+                [root = root as URL, selected = selected as URL, digest = digest as String, replacing, origin = origin as URL] in
+                let dev = DesktopSkillFiles(metadataRoot: root.appendingPathComponent("dev"))
+                do {
+                    _ = try dev.write(root: selected, name: "review", files: [.init(relativePath: "SKILL.md", content: "Dev")],
+                                      expectedDigest: digest, overwrite: replacing, origin: origin)
+                    throw LocalSessionError.unsafeFiles
+                } catch LocalSessionError.staleRequest {}
+            }
+            resume.signal()
+        }
+        try #require(competed)
+        let committed = try live.read(destination, origin: origin)
+        #expect(committed.files.contains(.init(relativePath: "SKILL.md", content: "Live")))
+        if replacing { #expect(committed.files.contains(artifacts[1])) }
+        let dev = DesktopSkillFiles(metadataRoot: root.appendingPathComponent("dev"))
+        #expect(throws: LocalSessionError.staleRequest) {
+            try dev.write(root: selected, name: "review", files: artifacts, expectedDigest: digest, overwrite: replacing, origin: origin)
+        }
+        #expect(try live.read(destination, origin: origin).digest == committed.digest)
+    }
+
+    @Test func competingBuildChecksLockAcrossCreateSwapAndBaseline() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dev = DesktopSkillFiles(metadataRoot: root.appendingPathComponent("dev"))
+        let live = DesktopSkillFiles(metadataRoot: root.appendingPathComponent("live"))
+        let folder = root.appendingPathComponent("review")
+        withExtendedLifetime(try #require(DesktopMutationLock(destination: folder))) { () -> Void in
+            #expect(throws: LocalSessionError.staleRequest) {
+                try dev.write(root: root, name: "review", files: artifacts, expectedDigest: "", overwrite: false, origin: origin)
+            }
+        }
+        let first = try live.write(root: root, name: "review", files: artifacts, expectedDigest: "", overwrite: false, origin: origin)
+        let baseline = DesktopSkillBaseline(workspaceID: "ws_11111111111111111111111111111111", skillID: "catalog",
+            configID: "config", revision: 1, configVersion: 1, digest: first.digest)
+        withExtendedLifetime(try #require(DesktopMutationLock(destination: folder))) { () -> Void in
+            #expect(throws: LocalSessionError.staleRequest) {
+                try dev.write(root: first.directory, name: "review", files: artifacts, expectedDigest: first.digest, overwrite: true, origin: origin)
+            }
+            #expect(throws: LocalSessionError.staleRequest) {
+                try dev.saveBaseline(baseline, directory: first.directory, origin: origin)
+            }
+        }
+        try live.saveBaseline(baseline, directory: first.directory, origin: origin)
+        #expect(try live.read(first.directory, origin: origin).baseline == baseline)
+        #expect(try dev.read(first.directory, origin: origin).baseline == nil)
+    }
+
+    @Test func cancellationBeforeExchangePreservesTheCompleteOriginal() throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = DesktopSkillFiles(metadataRoot: root.appendingPathComponent("metadata"))
+        let original = try files.write(root: root, name: "review", files: artifacts, expectedDigest: "", overwrite: false, origin: origin)
+        var checks = 0
+        #expect(throws: LocalSessionError.staleRequest) {
+            try files.write(root: root, name: "review", files: [.init(relativePath: "SKILL.md", content: "Changed")],
+                            expectedDigest: original.digest, overwrite: true, origin: origin) {
+                checks += 1
+                if checks == 2 { throw LocalSessionError.staleRequest }
+            }
+        }
+        #expect(checks == 2)
+        #expect(try files.read(original.directory, origin: origin).files == original.files)
+    }
+
+    @Test func simultaneousDirectAndCollectionWritesOnlyCommitOneRevision() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let origin = self.origin
+        let files = DesktopSkillFiles(metadataRoot: root.appendingPathComponent("metadata"))
+        let original = try files.write(root: root, name: "review", files: artifacts, expectedDigest: "", overwrite: false, origin: origin)
+        let committed = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for (index, folder) in [root, original.directory].enumerated() {
+                group.addTask {
+                    do {
+                        _ = try files.write(root: folder, name: "review", files: [.init(relativePath: "SKILL.md", content: String(index))],
+                                            expectedDigest: original.digest, overwrite: true, origin: origin)
+                        return true
+                    } catch LocalSessionError.staleRequest { return false }
+                }
+            }
+            var count = 0
+            for try await success in group where success { count += 1 }
+            return count
+        }
+        #expect(committed == 1)
+    }
+}

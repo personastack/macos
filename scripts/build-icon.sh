@@ -7,6 +7,17 @@ iconset_dir="$root_dir/build/AppIcon.iconset"
 output="$root_dir/Resources/AppIcon.icns"
 
 test -f "$source_png"
+case "$#:${1-}" in
+  0:) ;;
+  1:--dev)
+    mkdir -p "$root_dir/build/dev"
+    iconset_dir="$root_dir/build/dev/AppIcon.iconset"
+    output="$root_dir/build/dev/AppIcon.icns"
+    swift "$root_dir/scripts/render-dev-icon.swift" "$source_png" "$root_dir/build/dev/AppIcon.png"
+    source_png="$root_dir/build/dev/AppIcon.png"
+    ;;
+  *) echo 'usage: build-icon.sh [--dev]' >&2; exit 2 ;;
+esac
 rm -rf "$iconset_dir"
 mkdir -p "$iconset_dir"
 

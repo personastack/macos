@@ -2,6 +2,40 @@ import AppKit
 import Combine
 import PersonaStackCore
 
+/// Machine state only. Provider assignments and persona activity belong to the hosted app.
+enum LocalPersonaState {
+    case unchecked, absent, preparing, running, stopped, unavailable
+
+    init(installed: Bool, running: Bool, active: Bool, blocked: Bool) {
+        if active { self = .preparing }
+        else if running { self = .running }
+        else if blocked { self = .unavailable }
+        else { self = installed ? .stopped : .absent }
+    }
+
+    var command: String {
+        switch self {
+        case .running, .stopped: "Manage Local Personas…"
+        default: "Run Agent Personas on This Mac…"
+        }
+    }
+
+    var needsRecoveryControls: Bool {
+        self == .unchecked || self == .unavailable || self == .preparing
+    }
+
+    var message: String {
+        switch self {
+        case .unchecked: ""
+        case .absent: "This Mac hasn’t been set up to run personas."
+        case .preparing: "Local setup is in progress."
+        case .running: "The local runtime is running. Check your AI provider for assigned personas."
+        case .stopped: "The local runtime is stopped. Your files are retained."
+        case .unavailable: "Local runtime status is unavailable. Check again."
+        }
+    }
+}
+
 /// The menu and Settings issue commands to the same login helper. Keep one
 /// operation in flight across both surfaces, but keep each family's result.
 @MainActor
@@ -11,7 +45,9 @@ final class AgentBridgeControls: ObservableObject {
     enum LocalAction { case status, stop, resume, remove }
     enum ExternalAction { case enable, stop, resume }
 
-    @Published private(set) var localMessage = "Status not checked."
+    @Published private(set) var localState = LocalPersonaState.unchecked
+    @Published private(set) var localMessage = ""
+    private var observation = 0
     @Published private(set) var externalMessage = ""
     @Published private(set) var admissionPaused = false
     @Published private(set) var busy = false
@@ -28,6 +64,43 @@ final class AgentBridgeControls: ObservableObject {
         self.restoreUpdater = restoreUpdater
     }
 
+    func refreshForMenu(_ menu: NSMenu) async {
+        guard menu.item(withTitle: localState.command) != nil else { return }
+        await refreshIfEnabled()
+    }
+
+    // A passive check must never register a helper or delay an explicit Stop.
+    func refreshIfEnabled() async {
+        guard !busy else { return }
+        guard service.status == .enabled else {
+            if localState == .running || localState == .preparing { display(.unavailable) }
+            return
+        }
+        observation += 1
+        let request = observation
+        let snapshot = try? await service.localRuntimeSnapshot()
+        guard !busy, request == observation else { return }
+        if let snapshot { display(snapshot) }
+        else { display(.unavailable) }
+    }
+
+    func observe(_ runtime: LocalClusterRuntimeStatus) {
+        guard !busy else { return }
+        display(LocalPersonaState(installed: runtime.installed, running: runtime.running,
+                                  active: runtime.installerActive, blocked: runtime.reason != nil && !runtime.verifiedRemoved))
+    }
+
+    private func display(_ snapshot: AgentBridgeLocalRuntimeSnapshot) {
+        display(LocalPersonaState(installed: snapshot.installed, running: snapshot.running,
+                                  active: snapshot.installerActive, blocked: snapshot.hasBlockingReason))
+    }
+
+    private func display(_ state: LocalPersonaState) {
+        observation += 1
+        if state != localState { localState = state }
+        if localMessage != state.message { localMessage = state.message }
+    }
+
     func local(_ action: LocalAction, confirm: @MainActor (LocalAction) -> Bool = AgentBridgeControls.confirmLocal) async {
         guard !busy else { return }
         busy = true
@@ -35,14 +108,18 @@ final class AgentBridgeControls: ObservableObject {
         if action == .stop || action == .remove {
             guard confirm(action) else { return }
         }
+        observation += 1
         localMessage = "Working…"
         do {
             switch action {
             case .status: break
             case .stop:
                 try await service.stopLocalRuntime()
-                do { localMessage = AgentBridgeMenu.localStatus(try await service.localRuntimeSnapshot()) }
-                catch { localMessage = "Local runtime stop was confirmed. Current status is unavailable. Check again." }
+                do { display(try await service.localRuntimeSnapshot()) }
+                catch {
+                    display(.stopped)
+                    localMessage = "Local runtime stop was confirmed. Current status is unavailable. Check again."
+                }
                 do {
                     try await service.retireIfUnused()
                     restoreUpdater()
@@ -55,6 +132,7 @@ final class AgentBridgeControls: ObservableObject {
                 try await service.resumeLocalRuntime()
             case .remove:
                 try await service.removeLocalRuntimeData()
+                display(.absent)
                 localMessage = "Local runtime files were removed. Cloud connection settings may still need attention."
                 do {
                     try await service.retireIfUnused()
@@ -64,8 +142,9 @@ final class AgentBridgeControls: ObservableObject {
                 }
                 return
             }
-            localMessage = AgentBridgeMenu.localStatus(try await service.localRuntimeSnapshot())
+            display(try await service.localRuntimeSnapshot())
         } catch {
+            display(.unavailable)
             switch error as? AgentBridgeFailure {
             case .backgroundApprovalRequired:
                 localMessage = "Allow PersonaStack in General → Login Items & Extensions, then check again."
@@ -88,8 +167,8 @@ final class AgentBridgeControls: ObservableObject {
             return alert.runModal() == .alertFirstButtonReturn
         }
         let alert = NSAlert()
-        alert.messageText = "Stop agents on this Mac?"
-        alert.informativeText = "This stops the local runtime and interrupts its active work. Agent files are retained. Hermes/OpenClaw connections keep their current state."
+        alert.messageText = "Stop local personas?"
+        alert.informativeText = "This interrupts work running on this Mac. Files and persona pause settings are preserved. Hermes and OpenClaw connections are unaffected."
         alert.addButton(withTitle: "Stop")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
@@ -120,13 +199,13 @@ final class AgentBridgeControls: ObservableObject {
             case .busy:
                 externalMessage = "Finish or stop assigned work, then retry. If an update is staged, finish it first."
             case .localRuntimeActive:
-                externalMessage = "Stop Agents on This Mac before replacing the background helper."
+                externalMessage = "Choose Stop Local Personas before replacing the background helper."
             case .backgroundApprovalRequired:
                 externalMessage = "Allow PersonaStack in General → Login Items & Extensions, then retry."
             case .credentialUnavailable:
                 externalMessage = AgentBridgeMenu.credentialRecoveryMessage
             default:
-                externalMessage = "Background agents are unavailable. Try Enable Background Agents again."
+                externalMessage = "Hermes and OpenClaw are unavailable. Check their settings and try again."
             }
         }
     }
